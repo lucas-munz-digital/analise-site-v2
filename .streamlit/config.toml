@@ -1,0 +1,13 @@
+# Tema alinhado ao design system da Mestre (tinta, papel, raio zero)
+[theme]
+base = "light"
+primaryColor = "#0a0a0a"
+backgroundColor = "#f4f2ed"
+secondaryBackgroundColor = "#faf9f6"
+textColor = "#0a0a0a"
+font = "Outfit:https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;900&display=swap"
+headingFont = "Outfit:https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;900&display=swap"
+codeFont = "monospace"
+baseRadius = "none"
+borderColor = "#dcd8cc"
+showWidgetBorder = true

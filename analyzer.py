@@ -19,8 +19,8 @@ UA_HEADERS = {
     "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
 }
 
-# Declaração explícita para evitar ImportError no app.py
-DEFAULT_PAGESPEED_API_KEY = "AIzaSyBuvA0OE36shPYEkoGY886S-Lii6Tb8INk"
+# A chave vem de st.secrets / variável de ambiente PAGESPEED_API_KEY. Nunca deixe chave no código.
+DEFAULT_PAGESPEED_API_KEY = ""
 
 OPPORTUNITIES_MAP = {
     "Reduce unused JavaScript": "Reduzir JavaScript não utilizado",
@@ -36,8 +36,12 @@ OPPORTUNITIES_MAP = {
 }
 
 
+METRIC_AUDITS = {"first-contentful-paint", "largest-contentful-paint", "total-blocking-time",
+                 "cumulative-layout-shift", "speed-index", "interactive", "max-potential-fid"}
+
+
 def get_pagespeed(url: str, strategy: str = "mobile", api_key: str = None) -> dict:
-    api_key = api_key or os.environ.get("PAGESPEED_API_KEY") or DEFAULT_PAGESPEED_API_KEY
+    api_key = api_key or os.environ.get("PAGESPEED_API_KEY") or None
     categories = ["performance"] if strategy == "mobile" else ["performance", "seo"]
 
     params = {
@@ -59,16 +63,24 @@ def get_pagespeed(url: str, strategy: str = "mobile", api_key: str = None) -> di
                 current_params.pop("locale", None)
 
             resp = requests.get(PAGESPEED_API, params=current_params, timeout=TIMEOUT_PAGESPEED)
-            resp.raise_for_status()
-            res_json = resp.json()
-            
-            if "error" not in res_json and "lighthouseResult" in res_json:
+            try:
+                res_json = resp.json()
+            except ValueError:
+                res_json = {}
+
+            if resp.ok and "error" not in res_json and "lighthouseResult" in res_json:
                 data = res_json
                 break
-            elif "error" in res_json:
-                last_error = res_json["error"].get("message", "Erro na API do Google")
-        except Exception as e:
-            last_error = str(e)
+            # Nunca usar str(exception) aqui: a mensagem do requests traz a URL com a chave de API.
+            api_msg = (res_json.get("error") or {}).get("message", "") if isinstance(res_json, dict) else ""
+            if resp.status_code == 429:
+                last_error = "HTTP 429: cota do PageSpeed esgotada (configure PAGESPEED_API_KEY)"
+            else:
+                last_error = f"HTTP {resp.status_code}: {api_msg or 'erro na API do Google'}"
+        except requests.Timeout:
+            last_error = "tempo esgotado ao consultar o PageSpeed"
+        except requests.RequestException as e:
+            last_error = f"falha de conexão com o PageSpeed ({type(e).__name__})"
 
         time.sleep(1)
 
@@ -103,16 +115,28 @@ def get_pagespeed(url: str, strategy: str = "mobile", api_key: str = None) -> di
     else:
         interpretation = {"level": "none", "text": "Pontuação indisponível."}
 
+    # Lighthouse antigo marca oportunidades com details.type == "opportunity";
+    # a partir do Lighthouse 12/13 elas viram "insights" (id terminado em -insight) com metricSavings.
     opportunities = []
     for key, audit in audits.items():
-        if audit.get("score") is not None and audit["score"] < 1 and "details" in audit and audit["details"].get("type") == "opportunity":
-            raw_title = audit["title"]
-            translated_title = OPPORTUNITIES_MAP.get(raw_title, raw_title)
-            opportunities.append({
-                "title": translated_title,
-                "description": re.sub(r"\[.*?\]\(.*?\)", "", audit.get("description", "")),
-                "savings_ms": audit["details"].get("overallSavingsMs", 0),
-            })
+        sc = audit.get("score")
+        if key in METRIC_AUDITS or sc is None or sc >= 0.9:
+            continue
+        details = audit.get("details") or {}
+        metric_savings = audit.get("metricSavings") or {}
+        savings = details.get("overallSavingsMs") or max(
+            [v for k, v in metric_savings.items() if k in ("LCP", "FCP") and isinstance(v, (int, float))] or [0])
+        is_opp = details.get("type") == "opportunity" or key.endswith("-insight") or savings > 0
+        if not is_opp:
+            continue
+        raw_title = audit.get("title", key)
+        opportunities.append({
+            "id": key,
+            "title": OPPORTUNITIES_MAP.get(raw_title, raw_title),
+            "description": re.sub(r"\[(.*?)\]\(.*?\)", r"\1", audit.get("description", "")),
+            "savings_ms": savings or 0,
+            "display_value": audit.get("displayValue", ""),
+        })
     opportunities.sort(key=lambda x: -x["savings_ms"])
 
     return {
@@ -159,8 +183,14 @@ def extract_page_context(html: str) -> dict:
         if txt and len(txt) < 50 and any(w in txt.lower() for w in ["comprar", "contratar", "solicitar", "falar", "whatsapp", "orçamento", "saiba mais"]):
             cta_buttons.append(txt)
 
+    whatsapp_links = [a.get("href") for a in soup.find_all("a", href=True)
+                      if re.search(r"(wa\.me|api\.whatsapp\.com|whatsapp:)", a.get("href", ""), re.I)]
+    tel_links = [a.get("href") for a in soup.find_all("a", href=True) if a.get("href", "").startswith("tel:")]
+
     return {
         "title": title_text,
+        "whatsapp_links": len(whatsapp_links),
+        "tel_links": len(tel_links),
         "meta_description": desc_text,
         "h1": h1_list,
         "h2_exemplos": h2_list,
@@ -282,12 +312,28 @@ def detect_forms(html: str, base_url: str) -> dict:
 
 
 def detect_usability_issues(html: str, base_url: str) -> list:
+    """Lista de tuplas (gravidade, mensagem). Gravidade: 'critico' ou 'aviso'."""
     soup = BeautifulSoup(html, "html.parser")
     issues = []
 
     if not soup.find("meta", attrs={"name": "viewport"}):
         issues.append(("critico", "Página sem meta tag viewport."))
-    if not soup.find("title"):
+    if not soup.find("title") or not soup.find("title").get_text(strip=True):
         issues.append(("critico", "Página sem tag <title>."))
+    if not urlparse(base_url).scheme == "https":
+        issues.append(("critico", "Página sem HTTPS."))
+    meta_desc = soup.find("meta", attrs={"name": "description"})
+    if not meta_desc or not meta_desc.get("content", "").strip():
+        issues.append(("aviso", "Página sem meta description."))
+    h1s = [h for h in soup.find_all("h1") if h.get_text(strip=True)]
+    if not h1s:
+        issues.append(("aviso", "Página sem H1."))
+    elif len(h1s) > 1:
+        issues.append(("aviso", f"Página com {len(h1s)} H1 (o ideal é um só)."))
+    imgs_no_alt = [i for i in soup.find_all("img") if not (i.get("alt") or "").strip()]
+    if imgs_no_alt:
+        issues.append(("aviso", f"{len(imgs_no_alt)} imagem(ns) sem atributo alt."))
+    if not soup.find("link", rel=lambda v: v and "icon" in " ".join(v if isinstance(v, list) else [v]).lower()):
+        issues.append(("aviso", "Página sem favicon declarado."))
 
     return issues

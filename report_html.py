@@ -1,250 +1,469 @@
 """
-Gera o relatório visual em HTML/CSS nativo no formato de Presentation Deck 16:9.
-Utiliza CSS Print p/ exportação perfeita em PDF pelo navegador.
+Gera os relatórios em HTML no padrão visual da Mestre (design-system.agenciamestre.com).
+
+- build_client_report: visão do cliente, deck 16:9 (1600x900 de referência), exporta PDF pelo navegador.
+- build_dev_report: visão do time técnico, documento A4 com passo a passo de implementação.
+
+Os dois recebem:
+  audit  = dados coletados (PageSpeed, tags, formulários, etc.)
+  review = conteúdo revisado pelo analista (pareceres, status, notas, apontamentos, recomendações)
 """
 from datetime import datetime
-import os
 
-POSSIBLE_LOGOS = [
-    "agncia_mestre_logo.jpeg", "agncia_mestre_logo.jpg", 
-    "logo_mestre.jpg", "logo_mestre.jpeg", "logo_mestre.png"
+from brand import REPORT_CSS, GOOGLE_FONTS_URL, esc, logo_data_uri, normalize_status, status_badge, toolbar_html
+
+PILARES = [
+    ("desempenho", "Performance"),
+    ("tags", "Tracking"),
+    ("conversao", "Conversão"),
 ]
 
 
-def build_html_report(cliente: str, url: str, is_ecommerce: bool,
-                       pagespeed_mobile: dict, pagespeed_desktop: dict,
-                       tags: dict, forms_data: dict, usability_issues: list,
-                       broken_links: list = None, ai_insights: dict = None) -> str:
-
-    ai = ai_insights or {}
-    score_m = pagespeed_mobile.get("scores", {}).get("performance", "-")
-    score_d = pagespeed_desktop.get("scores", {}).get("performance", "-")
-    now_str = datetime.now().strftime("%d/%m/%Y")
-
-    logo_file = next((f for f in POSSIBLE_LOGOS if os.path.exists(f)), "agncia_mestre_logo.jpeg")
-
-    # Helper para renderizar badges de status em HTML
-    def get_status_badge(status):
-        if status == "vermelho":
-            return '<span class="badge badge-red">🔴 ATENÇÃO IMEDIATA - IMPACTA ANÚNCIOS</span>'
-        elif status == "amarelo":
-            return '<span class="badge badge-yellow">🟡 MÉDIO PRAZO - OPORTUNIDADE</span>'
-        return ''
-
-    forms = forms_data.get("forms", [])
-    forms_html = ""
-    if not forms:
-        forms_html = '<div class="card card-red"><div class="card-title">Alertas de Formulários ' + get_status_badge("vermelho") + '</div><p>Nenhum formulário HTML estático ou script de automação foi detectado.</p></div>'
-    else:
-        for f in forms[:3]:
-            st_code = "amarelo" if f.get("has_thank_you_page") else "vermelho"
-            ty_status = "✅ Página de Agradecimento Identificada" if f.get("has_thank_you_page") else "🔴 Sem Página de Agradecimento (Página de Sucesso/Popup)"
-            forms_html += f'''
-            <div class="card card-{st_code}" style="margin-bottom: 12px;">
-                <div class="card-title">Formulário #{f['id']} {get_status_badge(st_code)}</div>
-                <p><b>Tipo:</b> {f.get('tipo')} | <b>Destino:</b> {f.get('destino')}<br/><b>Status de Tracking:</b> {ty_status}</p>
-            </div>
-            '''
-
+def _head(title: str, extra_css: str = "") -> str:
     return f"""<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
-<title>Análise do Site para Mídia — {cliente}</title>
-<style>
-    @page {{
-        size: 16in 9in; /* Formato Widescreen 16:9 Nativo */
-        margin: 0;
-    }}
-    * {{ box-sizing: border-box; }}
-    body {{ 
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; 
-        background: #0A0A0A; 
-        color: #FFFFFF; 
-        margin: 0; 
-        padding: 20px; 
-    }}
-    .slide {{ 
-        background: #121212; 
-        border: 1px solid #262626; 
-        border-radius: 12px; 
-        padding: 40px; 
-        width: 100%;
-        max-width: 1200px; 
-        height: 675px; /* Proporção 16:9 perfeita */
-        margin: 0 auto 30px auto; 
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        position: relative;
-        page-break-after: always;
-        box-shadow: 0 10px 30px rgba(0,0,0,0.6);
-    }}
-    .header-logo {{
-        position: absolute;
-        top: 35px;
-        right: 40px;
-        max-width: 100px;
-        max-height: 80px;
-        object-fit: contain;
-    }}
-    .tag-section {{ 
-        font-size: 12px; 
-        font-weight: 700; 
-        color: #A0A0A0; 
-        letter-spacing: 1.5px; 
-        text-transform: uppercase; 
-        margin-bottom: 6px; 
-    }}
-    h1 {{ font-size: 32px; margin: 0 0 10px 0; color: #FFFFFF; font-weight: 700; }}
-    h2 {{ font-size: 22px; margin: 0 0 20px 0; color: #FFFFFF; font-weight: 600; }}
-    p {{ font-size: 14px; line-height: 1.6; color: #CCCCCC; margin: 0; }}
-    
-    /* CARDS E BADGES */
-    .card {{ 
-        background: #1E1E1E; 
-        border-left: 5px solid #3B82F6; 
-        padding: 18px 22px; 
-        border-radius: 8px; 
-        margin-bottom: 16px; 
-    }}
-    .card-red {{ border-left-color: #EF4444; }}
-    .card-yellow {{ border-left-color: #F59E0B; }}
-    .card-title {{ 
-        font-weight: 700; 
-        font-size: 15px; 
-        color: #FFFFFF; 
-        margin-bottom: 8px; 
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-    }}
-    .badge {{
-        font-size: 10px;
-        padding: 3px 8px;
-        border-radius: 4px;
-        font-weight: bold;
-    }}
-    .badge-red {{ background: rgba(239, 68, 68, 0.2); color: #EF4444; border: 1px solid #EF4444; }}
-    .badge-yellow {{ background: rgba(245, 158, 11, 0.2); color: #F59E0B; border: 1px solid #F59E0B; }}
-
-    .grid-2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }}
-    .score-card {{ background: #1E1E1E; padding: 20px; border-radius: 8px; text-align: center; border: 1px solid #333; }}
-    .score-val {{ font-size: 38px; font-weight: bold; color: #3B82F6; }}
-    .score-lbl {{ font-size: 12px; color: #A0A0A0; text-transform: uppercase; margin-top: 4px; }}
-    
-    .table-dark {{ width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }}
-    .table-dark th {{ text-align: left; background: #262626; padding: 12px; color: #FFF; border-bottom: 2px solid #333; }}
-    .table-dark td {{ padding: 12px; border-bottom: 1px solid #262626; color: #DDD; }}
-    
-    .footer-slide {{ 
-        display: flex; 
-        justify-content: space-between; 
-        font-size: 11px; 
-        color: #666666; 
-        border-top: 1px solid #222222; 
-        padding-top: 14px; 
-    }}
-
-    @media print {{
-        body {{ background: #121212; padding: 0; }}
-        .slide {{ border: none; box-shadow: none; width: 100vw; height: 100vh; max-width: none; border-radius: 0; }}
-        .no-print {{ display: none; }}
-    }}
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(title)}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="{GOOGLE_FONTS_URL}" rel="stylesheet">
+<link rel="icon" href="{logo_data_uri('preto', 'insignia')}">
+<style>{REPORT_CSS}{extra_css}</style>
 </head>
 <body>
+{toolbar_html()}
+"""
 
-<!-- SLIDE 1: CAPA -->
-<div class="slide">
-    <img src="{logo_file}" class="header-logo" alt="Agência Mestre" />
-    <div>
-        <div class="tag-section">AGÊNCIA MESTRE | AUDITORIA TÉCNICA</div>
-        <h1>Análise do Site para Mídia</h1>
-        <p style="font-size: 16px; margin-top: 10px;"><b>Projeto:</b> {cliente}<br/><b>URL:</b> {url}</p>
+
+def _top(dark: bool, kicker: str) -> str:
+    logo = logo_data_uri("branco" if dark else "preto")
+    img = f'<img class="logo" src="{logo}" alt="Mestre">' if logo else "<b>Mestre</b>"
+    return f'<div class="slide-top"><div class="kicker">{esc(kicker)}</div>{img}</div>'
+
+
+def _foot(cliente: str, n: int, dark: bool = False) -> str:
+    return f'<div class="slide-foot"><span>Mestre · Análise do site para mídia · {esc(cliente)}</span><span>{n:02d}</span></div>'
+
+
+def _nota_analista(texto: str, analista: str) -> str:
+    if not (texto or "").strip():
+        return ""
+    quem = f" · {esc(analista)}" if analista else ""
+    return f'<div class="inkbox mt2"><div class="lbl">Nota do analista{quem}</div><p>{esc(texto)}</p></div>'
+
+
+def _score_str(v):
+    return "-" if v is None else str(v)
+
+
+# ---------------------------------------------------------------------------
+# VISÃO CLIENTE
+# ---------------------------------------------------------------------------
+def build_client_report(audit: dict, review: dict) -> str:
+    cliente = audit.get("cliente", "")
+    url = audit.get("url", "")
+    ps_m = audit.get("pagespeed_mobile") or {}
+    ps_d = audit.get("pagespeed_desktop") or {}
+    tags = audit.get("tags") or {}
+    forms = (audit.get("forms_data") or {}).get("forms", [])
+    usab = audit.get("usability_issues") or []
+    broken = audit.get("broken_links") or []
+    analista = review.get("analista", "")
+    pil = review.get("pilares", {})
+    data_str = audit.get("data") or datetime.now().strftime("%d/%m/%Y")
+
+    slides = []
+    n = 0
+
+    # 1. CAPA
+    n += 1
+    analista_html = f"<br/><b>Analista:</b> {esc(analista)}" if analista else ""
+    slides.append(f"""
+<section class="slide dark">
+  <div class="diag" style="left:66%"></div><div class="diag" style="left:78%;opacity:.55"></div>
+  {_top(True, "Mestre · Auditoria técnica")}
+  <div class="slide-body">
+    <h1 class="t-big">Análise do site<br/>para mídia.</h1>
+    <p class="t-body mt2" style="font-size:18px"><b>Projeto:</b> {esc(cliente)}<br/><b>URL:</b> {esc(url)}{analista_html}<br/><b>Data:</b> {esc(data_str)}</p>
+  </div>
+  {_foot(cliente, n, True)}
+</section>""")
+
+    # 2. PARECER EXECUTIVO
+    n += 1
+    cards = ""
+    for key, label in PILARES:
+        st = normalize_status(pil.get(key, {}).get("status"), "amarelo")
+        cards += f'<div class="card"><div class="card-title">{label}</div>{status_badge(st)}</div>'
+    resumo = review.get("resumo_executivo") or "Parecer executivo não preenchido."
+    slides.append(f"""
+<section class="slide">
+  {_top(False, "01 · Parecer executivo")}
+  <div class="slide-body">
+    <h2 class="t-lg">Diagnóstico geral e <span class="bk">prontidão para mídia.</span></h2>
+    <div class="box mt2"><p class="t-md" style="margin:0;color:var(--text)">{esc(resumo)}</p></div>
+    <div class="cols c3 mt3">{cards}</div>
+    <p class="t-small mt2"><b>Legenda.</b> Atenção imediata: impacta veiculação, rastreamento ou custo dos anúncios. Médio prazo: oportunidade de otimização sem bloqueio. Ok: sem ação necessária.</p>
+  </div>
+  {_foot(cliente, n)}
+</section>""")
+
+    # 3. PERFORMANCE
+    n += 1
+    p = pil.get("desempenho", {})
+    st = normalize_status(p.get("status"), "vermelho")
+    vm, vd = ps_m.get("vitals", {}), ps_d.get("vitals", {})
+    vit_rows = "".join(
+        f'<tr><td class="b">{lbl}</td><td>{esc(vm.get(k, "-"))}</td><td>{esc(vd.get(k, "-"))}</td></tr>'
+        for k, lbl in [("fcp", "FCP · primeira pintura"), ("lcp", "LCP · maior elemento"),
+                       ("tbt", "TBT · bloqueio total"), ("cls", "CLS · estabilidade"), ("speed_index", "Speed Index")])
+    opps = ps_m.get("opportunities", [])[:5]
+    opp_html = "".join(f'<span class="chip">{esc(o.get("title"))}</span>' for o in opps) or '<span class="t-small">Sem oportunidades relevantes apontadas.</span>'
+    erro_ps = ""
+    if ps_m.get("error") or ps_d.get("error"):
+        erro_ps = f'<p class="t-small mt1"><b>Aviso:</b> o PageSpeed não respondeu para uma das versões ({esc(ps_m.get("error") or ps_d.get("error"))}). Conferir manualmente em pagespeed.web.dev.</p>'
+    slides.append(f"""
+<section class="slide">
+  {_top(False, "02 · Performance e Core Web Vitals")}
+  <div class="slide-body">
+    <h2 class="t-lg">Velocidade do site e <span class="bk">impacto no custo por clique.</span></h2>
+    <div class="cols mt2" style="grid-template-columns: .9fr 1.6fr; align-items:start">
+      <div>
+        <div class="cols c2" style="gap:24px">
+          <div class="card"><div class="num">{_score_str(ps_m.get("scores", {}).get("performance"))}</div><div class="num-lbl">Nota mobile</div></div>
+          <div class="card"><div class="num">{_score_str(ps_d.get("scores", {}).get("performance"))}</div><div class="num-lbl">Nota desktop</div></div>
+        </div>
+        <table class="mt mt2"><thead><tr><th>Métrica</th><th>Mobile</th><th>Desktop</th></tr></thead><tbody>{vit_rows}</tbody></table>
+      </div>
+      <div>
+        <div class="box box-{st}">
+          <div class="card-title">Impacto na mídia paga {status_badge(st)}</div>
+          <p class="t-body" style="color:var(--text)">{esc(p.get("texto") or "Consulte os números ao lado.")}</p>
+        </div>
+        <div class="kicker mt2" style="margin-bottom:10px">Principais gargalos no mobile</div>
+        <div>{opp_html}</div>
+        {erro_ps}
+        {_nota_analista(p.get("nota"), analista)}
+      </div>
     </div>
-    <div class="footer-slide"><span>Gerado em {now_str}</span><span>Slide 1</span></div>
-</div>
+  </div>
+  {_foot(cliente, n)}
+</section>""")
 
-<!-- SLIDE 2: PARECER EXECUTIVO -->
-<div class="slide">
-    <img src="{logo_file}" class="header-logo" alt="Agência Mestre" />
-    <div>
-        <div class="tag-section">01 | PARECER EXECUTIVO</div>
-        <h2>Diagnóstico Geral de Mídia & Prontidão do Site</h2>
-        <div class="card card-blue">
-            <div class="card-title">Visão Geral do Consultor Sênior</div>
-            <p>{ai.get("resumo_executivo", "Análise executiva não disponível.")}</p>
+    # 4. TRACKING
+    n += 1
+    p = pil.get("tags", {})
+    st = normalize_status(p.get("status"), "amarelo")
+
+    def _ids(k):
+        v = tags.get(k, [])
+        return esc(", ".join(v)) if v else '<span class="miss">Não encontrado</span>'
+    tag_issues = "".join(f'<p class="t-small mt1"><b>Alerta:</b> {esc(i)}</p>' for i in tags.get("issues", []))
+    slides.append(f"""
+<section class="slide">
+  {_top(False, "03 · Mensuração e tracking")}
+  <div class="slide-body">
+    <h2 class="t-lg">Ecossistema de <span class="bk">rastreamento.</span></h2>
+    <div class="cols c2 mt2" style="align-items:start">
+      <div>
+        <table class="mt"><thead><tr><th>Ferramenta</th><th>IDs detectados</th></tr></thead><tbody>
+          <tr><td class="b">Google Tag Manager</td><td>{_ids("gtm_containers")}</td></tr>
+          <tr><td class="b">Google Analytics 4</td><td>{_ids("ga4_properties")}</td></tr>
+          <tr><td class="b">Google Ads</td><td>{_ids("google_ads_ids")}</td></tr>
+          <tr><td class="b">Pixel da Meta</td><td>{_ids("meta_pixel_ids")}</td></tr>
+        </tbody></table>
+        {tag_issues}
+        <p class="t-small mt2">Leitura do HTML e do contêiner GTM publicado. Tags carregadas por outros gerenciadores pedem conferência com o Tag Assistant.</p>
+      </div>
+      <div>
+        <div class="box box-{st}">
+          <div class="card-title">Diagnóstico de tracking {status_badge(st)}</div>
+          <p class="t-body" style="color:var(--text)">{esc(p.get("texto") or "Consulte a tabela ao lado.")}</p>
         </div>
-        <div class="grid-2">
-            <div class="card" style="border-left-color: #3B82F6; background: #1A1A1A;">
-                <div class="card-title">🎯 Objetivo</div>
-                <p style="font-size: 13px;">Detectar oportunidades no site para maximizar o ROI e o Índice de Qualidade das campanhas.</p>
-            </div>
-            <div class="card" style="border-left-color: #EF4444; background: #1A1A1A;">
-                <div class="card-title">⚠️ Legenda de Urgência</div>
-                <p style="font-size: 13px;">🔴 <b>Atenção Imediata:</b> Impacta anúncios/resultados.<br/>🟡 <b>Médio Prazo:</b> Oportunidade de otimização.</p>
-            </div>
-        </div>
+        {_nota_analista(p.get("nota"), analista)}
+      </div>
     </div>
-    <div class="footer-slide"><span>Agência Mestre</span><span>Slide 2</span></div>
-</div>
+  </div>
+  {_foot(cliente, n)}
+</section>""")
 
-<!-- SLIDE 3: PERFORMANCE -->
-<div class="slide">
-    <img src="{logo_file}" class="header-logo" alt="Agência Mestre" />
-    <div>
-        <div class="tag-section">02 | PERFORMANCE & CORE WEB VITALS</div>
-        <h2>Desempenho do Site e Impacto no CPC</h2>
-        <div class="grid-2" style="margin-bottom: 16px;">
-            <div class="score-card"><div class="score-val">{score_m}</div><div class="score-lbl">Mobile Score</div></div>
-            <div class="score-card"><div class="score-val">{score_d}</div><div class="score-lbl">Desktop Score</div></div>
+    # 5. CONVERSÃO
+    n += 1
+    p = pil.get("conversao", {})
+    st = normalize_status(p.get("status"), "vermelho")
+    if forms:
+        rows = "".join(
+            f'<tr><td class="b">#{f["id"]}</td><td>{esc(f.get("tipo"))}</td><td>{esc(f.get("destino"))}</td>'
+            f'<td>{esc(f.get("num_campos"))}</td><td>{"Sim" if f.get("has_thank_you_page") else "<span class=miss>Não</span>"}</td></tr>'
+            for f in forms[:6])
+        forms_html = f'<table class="mt"><thead><tr><th>Form</th><th>Tipo</th><th>Destino</th><th>Campos</th><th>Pág. de obrigado</th></tr></thead><tbody>{rows}</tbody></table>'
+    else:
+        forms_html = '<div class="box box-vermelho"><div class="card-title">Nenhum formulário detectado ' + status_badge("vermelho") + '</div><p class="t-body">Nenhum formulário HTML ou script de automação foi encontrado no código da página.</p></div>'
+    ctx = audit.get("page_context") or {}
+    extra = []
+    if ctx.get("whatsapp_links"):
+        extra.append(f'{ctx["whatsapp_links"]} link(s) de WhatsApp')
+    if ctx.get("tel_links"):
+        extra.append(f'{ctx["tel_links"]} link(s) de telefone')
+    if ctx.get("ctas_encontrados"):
+        extra.append("CTAs: " + ", ".join(ctx["ctas_encontrados"]))
+    extra_html = f'<p class="t-small mt2"><b>Outros pontos de contato:</b> {esc(" · ".join(extra))}</p>' if extra else ""
+    slides.append(f"""
+<section class="slide">
+  {_top(False, "04 · Conversão e CRO")}
+  <div class="slide-body">
+    <h2 class="t-lg">Captura de leads e <span class="bk">páginas de obrigado.</span></h2>
+    <div class="cols c2 mt2" style="align-items:start">
+      <div>{forms_html}{extra_html}</div>
+      <div>
+        <div class="box box-{st}">
+          <div class="card-title">Parecer de conversão e UX {status_badge(st)}</div>
+          <p class="t-body" style="color:var(--text)">{esc(p.get("texto") or "Consulte os formulários ao lado.")}</p>
         </div>
-        <div class="card card-{ai.get('status_desempenho', 'vermelho')}">
-            <div class="card-title">Impacto na Mídia Paga & Rejeição {get_status_badge(ai.get('status_desempenho', 'vermelho'))}</div>
-            <p>{ai.get("consideracoes_desempenho", "Consulte os números acima.")}</p>
-        </div>
+        {_nota_analista(p.get("nota"), analista)}
+      </div>
     </div>
-    <div class="footer-slide"><span>Agência Mestre</span><span>Slide 3</span></div>
-</div>
+  </div>
+  {_foot(cliente, n)}
+</section>""")
 
-<!-- SLIDE 4: TRACKING -->
-<div class="slide">
-    <img src="{logo_file}" class="header-logo" alt="Agência Mestre" />
-    <div>
-        <div class="tag-section">03 | MENSURAÇÃO & TRACKING</div>
-        <h2>Auditoria do Ecossistema de Rastreamento</h2>
-        <div class="card card-{ai.get('status_tags', 'amarelo')}">
-            <div class="card-title">Diagnóstico de Tracking {get_status_badge(ai.get('status_tags', 'amarelo'))}</div>
-            <p>{ai.get("consideracoes_tags", "Consulte a tabela abaixo.")}</p>
-        </div>
-        <table class="table-dark">
-            <thead><tr><th>Ferramenta</th><th>IDs Detectados</th></tr></thead>
-            <tbody>
-                <tr><td><b>Google Tag Manager (GTM)</b></td><td>{", ".join(tags.get("gtm_containers", [])) or "Não encontrado 🔴"}</td></tr>
-                <tr><td><b>Google Analytics 4 (GA4)</b></td><td>{", ".join(tags.get("ga4_properties", [])) or "Não encontrado 🔴"}</td></tr>
-                <tr><td><b>Google Ads</b></td><td>{", ".join(tags.get("google_ads_ids", [])) or "Não encontrado 🔴"}</td></tr>
-                <tr><td><b>Meta Pixel</b></td><td>{", ".join(tags.get("meta_pixel_ids", [])) or "Não encontrado 🔴"}</td></tr>
-            </tbody>
-        </table>
+    # 6. USABILIDADE E LINKS (só se houver achados)
+    if usab or broken:
+        n += 1
+        rows = "".join(
+            f'<tr><td>{"Atenção imediata" if sev == "critico" else "Médio prazo"}</td><td>{esc(msg)}</td></tr>' for sev, msg in usab)
+        rows += "".join(f'<tr><td>Link quebrado ({esc(b.get("status"))})</td><td>{esc(b.get("url"))}</td></tr>' for b in broken)
+        slides.append(f"""
+<section class="slide">
+  {_top(False, "05 · Usabilidade e links")}
+  <div class="slide-body">
+    <h2 class="t-lg">Pontos técnicos <span class="bk">da página de destino.</span></h2>
+    <table class="mt mt2"><thead><tr><th style="width:28%">Tipo</th><th>Achado</th></tr></thead><tbody>{rows}</tbody></table>
+  </div>
+  {_foot(cliente, n)}
+</section>""")
+
+    # 7. APONTAMENTOS DO ANALISTA
+    apont = [a for a in review.get("apontamentos", []) if (a.get("titulo") or a.get("descricao"))]
+    if apont:
+        n += 1
+        boxes = "".join(
+            f'<div class="box box-{normalize_status(a.get("status"))}"><div class="card-title">{esc(a.get("titulo") or "Apontamento")} '
+            f'{status_badge(normalize_status(a.get("status")))}</div><p class="t-body" style="color:var(--text)">{esc(a.get("descricao"))}</p></div>'
+            for a in apont)
+        quem = f" por {esc(analista)}" if analista else ""
+        slides.append(f"""
+<section class="slide">
+  {_top(False, "Análise do especialista · Apontamentos")}
+  <div class="slide-body">
+    <h2 class="t-lg">O que a navegação <span class="bk">mostrou além da ferramenta.</span></h2>
+    <p class="t-small mt1">Pontos levantados na revisão manual{quem}.</p>
+    <div class="mt2">{boxes}</div>
+  </div>
+  {_foot(cliente, n)}
+</section>""")
+
+    # 8. E-COMMERCE
+    if audit.get("is_ecommerce"):
+        n += 1
+        checks = ["view_item ao abrir produto", "add_to_cart com valor e itens", "begin_checkout no início do checkout",
+                  "add_payment_info na escolha de pagamento", "purchase com transaction_id único e valor",
+                  "Pixel da Meta: ViewContent, AddToCart, InitiateCheckout, Purchase", "Feed do Merchant Center sem reprovações"]
+        rows = "".join(f'<tr><td>{esc(c)}</td><td style="width:22%">[ ] Ok &nbsp; [ ] Falha</td></tr>' for c in checks)
+        slides.append(f"""
+<section class="slide">
+  {_top(False, "E-commerce · Checklist de validação")}
+  <div class="slide-body">
+    <h2 class="t-lg">Funil de compra <span class="bk">rastreado de ponta a ponta.</span></h2>
+    <p class="t-small mt1">Validação manual no carrinho e checkout com o Tag Assistant e o Gerenciador de Eventos da Meta.</p>
+    <table class="mt mt2"><thead><tr><th>Evento ou ponto</th><th>Status</th></tr></thead><tbody>{rows}</tbody></table>
+  </div>
+  {_foot(cliente, n)}
+</section>""")
+
+    # 9. PRÓXIMOS PASSOS
+    n += 1
+    recs = [r for r in review.get("recomendacoes", []) if r.get("incluir")]
+    urg = [r for r in recs if normalize_status(r.get("status")) == "vermelho"]
+    med = [r for r in recs if normalize_status(r.get("status")) == "amarelo"]
+    top = "".join(f'<span class="chip">{esc(r.get("titulo"))}</span>' for r in urg[:6])
+    top_html = f'<div class="kicker mt3" style="margin-bottom:10px">Prioridades imediatas</div><div>{top}</div>' if top else ""
+    nota_final = review.get("nota_final", "")
+    nota_html = f'<div class="inkbox mt2" style="border:1px solid #2e2e2e"><div class="lbl">Considerações finais{(" · " + esc(analista)) if analista else ""}</div><p>{esc(nota_final)}</p></div>' if nota_final.strip() else ""
+    slides.append(f"""
+<section class="slide dark">
+  <div class="diag" style="left:72%"></div>
+  {_top(True, "Próximos passos")}
+  <div class="slide-body">
+    <h2 class="t-lg">Plano de ação <span class="bk">para escalar a mídia.</span></h2>
+    <div class="cols c3 mt3" style="gap:24px">
+      <div><div class="num">{len(urg)}</div><div class="num-lbl">Ações imediatas</div></div>
+      <div><div class="num">{len(med)}</div><div class="num-lbl">Ações de médio prazo</div></div>
+      <div><div class="num">{len(recs)}</div><div class="num-lbl">Itens no plano técnico</div></div>
     </div>
-    <div class="footer-slide"><span>Agência Mestre</span><span>Slide 4</span></div>
-</div>
+    {top_html}
+    {nota_html}
+  </div>
+  {_foot(cliente, n, True)}
+</section>""")
 
-<!-- SLIDE 5: CRO & FORMS -->
-<div class="slide">
-    <img src="{logo_file}" class="header-logo" alt="Agência Mestre" />
-    <div>
-        <div class="tag-section">04 | CONVERSÃO & CRO</div>
-        <h2>Mapeamento de Captura de Leads e Thank You Pages</h2>
-        <div class="card card-{ai.get('status_conversao', 'vermelho')}">
-            <div class="card-title">Parecer de Conversão & UX {get_status_badge(ai.get('status_conversao', 'vermelho'))}</div>
-            <p>{ai.get("consideracoes_conversao", "Consulte os formulários abaixo.")}</p>
-        </div>
-        {forms_html}
+    return _head(f"Análise do site para mídia · {cliente}") + "\n".join(slides) + "\n</body>\n</html>"
+
+
+# ---------------------------------------------------------------------------
+# VISÃO DEV
+# ---------------------------------------------------------------------------
+DEV_CSS = """
+@page { size: A4; margin: 14mm 0; }
+body { background: var(--paper); padding: 0; }
+.doc { max-width: 1040px; margin: 0 auto; padding: 0 clamp(1rem, .4rem + 3vw, 3rem) 64px; }
+.doc-hero { background: var(--ink); color: var(--paper); position: relative; isolation: isolate; overflow: hidden; }
+.doc-hero .doc { padding-top: 40px; padding-bottom: 56px; }
+.doc-hero .t-big { font-size: 60px; }
+.sec { margin-top: 56px; }
+.sec > .kicker { margin-bottom: 10px; }
+.item { border-top: 2px solid var(--ink); padding: 18px 0 26px 0; break-inside: avoid; page-break-inside: avoid; }
+.item + .item { margin-top: 12px; }
+.item-head { display: flex; gap: 16px; justify-content: space-between; align-items: flex-start; }
+.item-n { font-weight: 900; font-size: 40px; line-height: 1; color: var(--tone); min-width: 64px; }
+.item h3 { font-size: 22px; font-weight: 700; line-height: 1.25; }
+.meta { margin-top: 8px; }
+.meta .chip { font-size: 12px; padding: .35em .7em; }
+.lbl2 { font-weight: 500; font-size: 11.5px; letter-spacing: .26em; text-transform: uppercase; color: var(--grey); margin: 16px 0 4px 0; }
+.item p { margin: 0; font-size: 15px; line-height: 1.55; color: var(--text); }
+.toolbar { padding: 16px 16px 0 16px; }
+@media print {
+  .doc-hero { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .sec { break-before: auto; }
+}
+@media (max-width: 820px) { .doc-hero .t-big { font-size: 38px; } .item-n { font-size: 28px; min-width: 40px; } }
+"""
+
+
+def build_dev_report(audit: dict, review: dict) -> str:
+    cliente = audit.get("cliente", "")
+    url = audit.get("url", "")
+    analista = review.get("analista", "")
+    data_str = audit.get("data") or datetime.now().strftime("%d/%m/%Y")
+    tags = audit.get("tags") or {}
+    forms = (audit.get("forms_data") or {}).get("forms", [])
+    ps_m = audit.get("pagespeed_mobile") or {}
+    ps_d = audit.get("pagespeed_desktop") or {}
+
+    recs = [r for r in review.get("recomendacoes", []) if r.get("incluir")]
+    # Apontamentos do analista marcados para o Dev viram itens do plano
+    for a in review.get("apontamentos", []):
+        if a.get("enviar_dev") and (a.get("titulo") or a.get("descricao")):
+            recs.append({
+                "area": "Outros", "status": normalize_status(a.get("status")), "titulo": a.get("titulo") or "Apontamento do analista",
+                "problema": a.get("descricao", ""), "como_implementar": "", "codigo": "", "criterio_aceite": "",
+                "responsavel": "Dev", "origem": "analista",
+            })
+    order = {"vermelho": 0, "amarelo": 1, "verde": 2}
+    recs.sort(key=lambda r: order.get(normalize_status(r.get("status")), 3))
+
+    n_urg = sum(1 for r in recs if normalize_status(r.get("status")) == "vermelho")
+    n_med = sum(1 for r in recs if normalize_status(r.get("status")) == "amarelo")
+
+    logo_b = logo_data_uri("branco")
+    hero = f"""
+<header class="doc-hero dark">
+  <div class="diag" style="left:70%"></div><div class="diag" style="left:82%;opacity:.55"></div>
+  <div class="doc">
+    <div class="slide-top" style="margin-bottom:40px"><div class="kicker">Mestre · Documento para o time técnico</div><img class="logo" src="{logo_b}" alt="Mestre"></div>
+    <h1 class="t-big">Plano de implementação técnica.</h1>
+    <p class="t-body mt2" style="font-size:17px"><b>Projeto:</b> {esc(cliente)}<br/><b>URL auditada:</b> {esc(url)}<br/>
+    <b>Data:</b> {esc(data_str)}{("<br/><b>Analista responsável:</b> " + esc(analista)) if analista else ""}</p>
+    <div class="cols c3 mt3" style="gap:24px;max-width:720px">
+      <div><div class="num" style="font-size:64px">{n_urg}</div><div class="num-lbl">Atenção imediata</div></div>
+      <div><div class="num" style="font-size:64px">{n_med}</div><div class="num-lbl">Médio prazo</div></div>
+      <div><div class="num" style="font-size:64px">{len(recs)}</div><div class="num-lbl">Itens no total</div></div>
     </div>
-    <div class="footer-slide"><span>Agência Mestre</span><span>Slide 5</span></div>
-</div>
+  </div>
+</header>"""
 
-</body>
-</html>"""
+    resumo = review.get("resumo_dev", "").strip()
+    resumo_html = f'<div class="box mt1"><p class="t-md" style="margin:0;color:var(--text)">{esc(resumo)}</p></div>' if resumo else ""
+    intro = f"""
+<section class="sec">
+  <div class="kicker">01 · Contexto</div>
+  <h2 class="t-lg">O que precisa ser feito <span class="bk">e em que ordem.</span></h2>
+  {resumo_html}
+  <p class="t-body mt2">Os itens estão ordenados por prioridade. <b>Atenção imediata</b> impede ou prejudica a veiculação e a mensuração dos anúncios e deve entrar na próxima entrega. <b>Médio prazo</b> melhora resultado sem bloquear a campanha. Cada item traz o critério de aceite usado pela Mestre para validar a entrega.</p>
+</section>"""
+
+    index_rows = "".join(
+        f'<tr><td class="b">{i:02d}</td><td>{esc(r.get("titulo"))}</td><td>{esc(r.get("area"))}</td>'
+        f'<td>{esc(r.get("responsavel"))}</td><td>{status_badge(r.get("status"))}</td></tr>'
+        for i, r in enumerate(recs, 1))
+    index = f"""
+<section class="sec">
+  <div class="kicker">02 · Resumo das ações</div>
+  <table class="mt"><thead><tr><th>#</th><th>Ação</th><th>Área</th><th>Responsável</th><th>Prioridade</th></tr></thead><tbody>{index_rows or '<tr><td colspan=5>Nenhum item selecionado.</td></tr>'}</tbody></table>
+</section>"""
+
+    items_html = ""
+    for i, r in enumerate(recs, 1):
+        passos = [s.strip() for s in (r.get("como_implementar") or "").split("\n") if s.strip()]
+        passos_html = ('<div class="lbl2">Como implementar</div><ol class="steps">' +
+                       "".join(f"<li>{esc(s)}</li>" for s in passos) + "</ol>") if passos else ""
+        codigo = (r.get("codigo") or "").strip()
+        codigo_html = f'<div class="lbl2">Código de referência</div><pre><code>{esc(codigo).replace("<br/>", chr(10))}</code></pre>' if codigo else ""
+        crit = (r.get("criterio_aceite") or "").strip()
+        crit_html = f'<div class="lbl2">Critério de aceite</div><p>{esc(crit)}</p>' if crit else ""
+        origem = '<span class="chip">Apontado pelo analista</span>' if r.get("origem") == "analista" else ""
+        items_html += f"""
+<article class="item">
+  <div class="item-head">
+    <div style="display:flex;gap:16px"><div class="item-n">{i:02d}</div>
+      <div><h3>{esc(r.get("titulo"))}</h3>
+      <div class="meta"><span class="chip">{esc(r.get("area"))}</span><span class="chip">Responsável: {esc(r.get("responsavel") or "Dev")}</span>{origem}</div></div>
+    </div>
+    {status_badge(r.get("status"))}
+  </div>
+  <div style="padding-left:80px">
+    <div class="lbl2">Problema</div><p>{esc(r.get("problema"))}</p>
+    {passos_html}{codigo_html}{crit_html}
+  </div>
+</article>"""
+    detail = f"""
+<section class="sec">
+  <div class="kicker">03 · Detalhamento</div>
+  <h2 class="t-lg">Passo a passo <span class="bk">por item.</span></h2>
+  <div class="mt2">{items_html}</div>
+</section>"""
+
+    def _ids(k):
+        v = tags.get(k, [])
+        return esc(", ".join(v)) if v else '<span class="miss">Não encontrado</span>'
+    form_rows = "".join(
+        f'<tr><td class="b">#{f["id"]}</td><td>{esc(f.get("tipo"))}</td><td>{esc(f.get("action"))}</td><td>{esc(", ".join(map(str, f.get("fields", []))))}</td></tr>'
+        for f in forms) or '<tr><td colspan=4>Nenhum formulário no HTML estático.</td></tr>'
+    vm, vd = ps_m.get("vitals", {}), ps_d.get("vitals", {})
+    ref = f"""
+<section class="sec">
+  <div class="kicker">04 · Dados de referência</div>
+  <h2 class="t-lg">O que a auditoria <span class="bk">encontrou.</span></h2>
+  <div class="cols c2 mt2" style="align-items:start">
+    <table class="mt"><thead><tr><th>Tag</th><th>IDs</th></tr></thead><tbody>
+      <tr><td class="b">GTM</td><td>{_ids("gtm_containers")}</td></tr>
+      <tr><td class="b">GA4</td><td>{_ids("ga4_properties")}</td></tr>
+      <tr><td class="b">Google Ads</td><td>{_ids("google_ads_ids")}</td></tr>
+      <tr><td class="b">Pixel da Meta</td><td>{_ids("meta_pixel_ids")}</td></tr>
+    </tbody></table>
+    <table class="mt"><thead><tr><th>PageSpeed</th><th>Mobile</th><th>Desktop</th></tr></thead><tbody>
+      <tr><td class="b">Nota</td><td>{_score_str(ps_m.get("scores", {}).get("performance"))}</td><td>{_score_str(ps_d.get("scores", {}).get("performance"))}</td></tr>
+      <tr><td class="b">LCP</td><td>{esc(vm.get("lcp", "-"))}</td><td>{esc(vd.get("lcp", "-"))}</td></tr>
+      <tr><td class="b">FCP</td><td>{esc(vm.get("fcp", "-"))}</td><td>{esc(vd.get("fcp", "-"))}</td></tr>
+      <tr><td class="b">TBT</td><td>{esc(vm.get("tbt", "-"))}</td><td>{esc(vd.get("tbt", "-"))}</td></tr>
+      <tr><td class="b">CLS</td><td>{esc(vm.get("cls", "-"))}</td><td>{esc(vd.get("cls", "-"))}</td></tr>
+    </tbody></table>
+  </div>
+  <table class="mt mt2"><thead><tr><th>Form</th><th>Tipo</th><th>Action</th><th>Campos</th></tr></thead><tbody>{form_rows}</tbody></table>
+  <p class="t-small mt2">Dúvidas sobre este documento: falar com {esc(analista) if analista else "o analista responsável"} na Mestre.</p>
+</section>"""
+
+    return (_head(f"Plano de implementação técnica · {cliente}", DEV_CSS)
+            + hero + '<main class="doc">' + intro + index + detail + ref + "</main>\n</body>\n</html>")
