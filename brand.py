@@ -7,6 +7,7 @@ Regras aplicadas nos relatórios:
 - Tinta e papel; raio zero; sem sombra; bordas de 1px e régua de 2px abrindo cartões.
 - Logo preto no claro, branco no escuro, sempre pelo SVG oficial em /marca.
 - Amarelo só como fundo com texto em tinta (aqui: selo de prioridade "médio prazo").
+- Cinza para "sugestão": melhoria opcional, sem impacto direto nos anúncios.
 - No texto: "Mestre" sem "Agência" e sem travessão.
 """
 import base64
@@ -38,7 +39,10 @@ STATUS_LABELS = {
     "vermelho": "Atenção imediata · impacta anúncios",
     "amarelo": "Médio prazo · oportunidade",
     "verde": "Ok · sem ação necessária",
+    "sugestao": "Sugestão · opcional",
 }
+# Ordem de prioridade usada para ordenar listas (menor = mais urgente)
+STATUS_ORDER = {"vermelho": 0, "amarelo": 1, "sugestao": 2, "verde": 3}
 STATUS_OPTIONS = list(STATUS_LABELS.keys())
 
 
@@ -146,6 +150,7 @@ p {{ text-wrap: pretty; }}
 .box-vermelho {{ border-left: 6px solid var(--erro); }}
 .box-amarelo {{ border-left: 6px solid var(--yellow); }}
 .box-verde {{ border-left: 6px solid var(--sucesso); }}
+.box-sugestao {{ border-left: 6px solid var(--grey-d); }}
 
 .inkbox {{ background: var(--ink); color: var(--paper); padding: 22px 28px; }}
 .inkbox .lbl {{
@@ -163,6 +168,8 @@ p {{ text-wrap: pretty; }}
 .badge-amarelo {{ background: var(--yellow); color: var(--ink); border-color: var(--yellow); }}
 .badge-verde {{ background: transparent; color: var(--sucesso); border-color: var(--sucesso); }}
 .dark .badge-verde {{ color: #7fc795; border-color: #7fc795; }}
+.badge-sugestao {{ background: #e3e1db; color: var(--mid); border-color: #c9c5bb; }}
+.dark .badge-sugestao {{ background: #2a2a2a; color: #c9c5bb; border-color: #3a3a3a; }}
 
 .num {{ font-weight: 900; font-size: 88px; line-height: 1; }}
 .num small {{ font-size: .35em; font-weight: 700; margin-left: 4px; }}
