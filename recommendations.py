@@ -4,14 +4,16 @@ Regras determinísticas: funcionam sem IA e servem de base para o analista revis
 
 Cada item:
 {
-  "id": str, "area": str, "status": "vermelho" | "amarelo" | "verde",
+  "id": str, "area": str, "status": "vermelho" | "amarelo" | "sugestao" | "verde",
   "titulo": str, "problema": str, "como_implementar": str (um passo por linha),
   "codigo": str (opcional), "criterio_aceite": str, "responsavel": str,
   "origem": "automático" | "analista", "incluir": bool
 }
 """
 
-AREAS = ["Performance", "Tracking", "Conversão", "Usabilidade", "Links", "E-commerce", "Outros"]
+from brand import STATUS_ORDER
+
+AREAS = ["Performance", "Tracking", "Conversão", "Mobile", "Usabilidade", "Visual / CRO", "Links", "E-commerce", "Outros"]
 RESPONSAVEIS = ["Dev", "Mídia / Tracking", "Marketing / Conteúdo", "Dev + Mídia"]
 
 
@@ -212,7 +214,8 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 
     if forms:
         items.append(_item(
-            "Tracking", "vermelho" if not any(f.get("has_thank_you_page") for f in forms) else "amarelo",
+            "Tracking", "vermelho" if (any(f.get("has_thank_you_page") is False for f in forms)
+                           and not any(f.get("has_thank_you_page") is True for f in forms)) else "amarelo",
             "Enviar evento generate_lead no dataLayer após envio com sucesso",
             "Todo formulário de lead precisa avisar o GTM quando o envio deu certo. Evento por clique no botão conta tentativas com erro e infla a conversão.",
             ["Disparar o push abaixo somente no callback de sucesso do formulário (ou no carregamento da página de obrigado).",
@@ -265,28 +268,49 @@ dataLayer.push({
     return items
 
 
+def _form_label(f: dict) -> str:
+    return f"#{f['id']} {f.get('tipo', '')}".strip()
+
+
 def _conversion_items(forms: list) -> list:
+    """
+    O que importa aqui é o formulário levar a uma página de obrigado (conversão confiável).
+    Não ter formulário de uma ferramenta específica (ex.: RD Station) não é problema.
+    """
     items = []
     if not forms:
         items.append(_item(
-            "Conversão", "vermelho", "Garantir formulário de captura rastreável",
-            "Nenhum formulário foi encontrado no HTML estático. Ou o site não tem formulário, ou ele é carregado por JavaScript (o que exige conferência manual).",
-            ["Confirmar se há formulário na página de destino dos anúncios; se não houver, criar um acima da dobra.",
-             "Se o formulário é carregado por script (RD Station, HubSpot, iframe), confirmar o evento de sucesso disponível na ferramenta.",
-             "Disparar generate_lead no dataLayer no sucesso do envio."],
-            "Formulário visível na primeira tela da URL dos anúncios e envio gerando evento no GTM.",
+            "Conversão", "sugestao", "Conferir manualmente o formulário da página",
+            "Nenhum formulário de captura apareceu no HTML estático. Pode ser que a página converta por WhatsApp/telefone "
+            "ou que o formulário seja carregado por JavaScript. Vale confirmar navegando.",
+            ["Abrir a URL dos anúncios e localizar o ponto de conversão (formulário, WhatsApp, telefone).",
+             "Se houver formulário, enviar um teste e conferir se ele leva a uma página de obrigado."],
+            "Ponto de conversão identificado e testado pelo analista.",
             responsavel="Dev + Mídia", rid="conv-no-form"))
         return items
 
-    if not any(f.get("has_thank_you_page") for f in forms):
+    sem_ty = [f for f in forms if f.get("has_thank_you_page") is False]
+    incertos = [f for f in forms if f.get("has_thank_you_page") is None]
+    passos_ty = ["Criar a página /obrigado (noindex) com mensagem de confirmação e próximo passo.",
+                 "Redirecionar para ela somente após envio com sucesso (no construtor do formulário: ação após envio > redirecionar).",
+                 "Usar parâmetros na URL para identificar o formulário de origem (ex.: /obrigado?form=contato)."]
+    if sem_ty:
         items.append(_item(
-            "Conversão", "vermelho", "Criar página de obrigado após o envio do formulário",
-            "Os formulários não redirecionam para uma página de obrigado. Sem ela, a conversão depende de evento por JavaScript e fica mais frágil.",
-            ["Criar a página /obrigado (noindex) com mensagem de confirmação e próximo passo.",
-             "Redirecionar para ela somente após envio com sucesso.",
-             "Usar parâmetros na URL para identificar o formulário de origem (ex.: /obrigado?form=contato)."],
+            "Conversão", "vermelho", "Criar página de obrigado para os formulários que ficam na mesma página",
+            "Formulário(s) sem redirecionamento para página de obrigado: " + ", ".join(_form_label(f) for f in sem_ty)
+            + ". Sem ela, a conversão depende de evento por JavaScript e fica mais frágil, e o lead não recebe um próximo passo claro.",
+            passos_ty,
             "Após envio válido, o usuário chega em /obrigado e o GTM registra a conversão uma única vez.",
             responsavel="Dev", rid="conv-ty"))
+    if incertos:
+        items.append(_item(
+            "Conversão", "amarelo", "Confirmar a página de obrigado dos formulários externos",
+            "Não foi possível confirmar pelo código se estes formulários levam a uma página de obrigado: "
+            + ", ".join(_form_label(f) for f in incertos) + ". Isso só se confirma com um envio de teste.",
+            ["Enviar um teste em cada formulário listado.",
+             "Se o envio não redireciona, configurar na plataforma (RD Station, HubSpot etc.) o redirecionamento para /obrigado."] ,
+            "Cada formulário listado leva a uma página de obrigado após o envio.",
+            responsavel="Dev + Mídia", rid="conv-ty-check"))
 
     long_forms = [f for f in forms if (f.get("num_campos") or 0) > 6]
     if long_forms:
@@ -301,10 +325,74 @@ def _conversion_items(forms: list) -> list:
     return items
 
 
+# Recomendações para os achados mobile (casamento por trecho da mensagem, em minúsculas)
+MOBILE_GUIDES = [
+    (("zoom", "user-scalable", "maximum-scale", "escalonamento"), "Liberar o zoom no celular",
+     ["Remover user-scalable=no e maximum-scale=1 do meta viewport."],
+     '<meta name="viewport" content="width=device-width, initial-scale=1">'),
+    (("viewport",), "Ajustar o meta viewport para celular",
+     ["Incluir no <head> de todas as páginas a tag abaixo, sem bloquear o zoom."],
+     '<meta name="viewport" content="width=device-width, initial-scale=1">'),
+    (("largura", "width", "rolagem horizontal", "tamanho correto"), "Eliminar rolagem horizontal no celular",
+     ["Trocar larguras fixas em px por max-width: 100% ou unidades relativas.",
+      "Envolver tabelas largas num contêiner com overflow-x: auto.",
+      "Testar em 360px de largura (Chrome DevTools > modo dispositivo)."],
+     "img, iframe, video { max-width: 100%; height: auto; }\n.tabela-wrap { overflow-x: auto; }"),
+    (("alvos de toque", "área de toque", "tap target", "touch target", "tap-target", "target-size"), "Aumentar a área de toque de botões e links",
+     ["Garantir área mínima de 48x48px em botões, links e ícones clicáveis.",
+      "Deixar pelo menos 8px de espaço entre alvos vizinhos (menus, rodapé, redes sociais)."],
+     "a.btn, button { min-height: 48px; padding: 12px 20px; }"),
+    (("fonte", "font", "legíve"), "Aumentar o tamanho do texto no celular",
+     ["Usar no mínimo 16px no corpo do texto e nos campos de formulário (abaixo disso o iOS dá zoom ao focar o campo)."],
+     "body, input, select, textarea { font-size: 16px; }"),
+    (("contraste",), "Melhorar o contraste de textos e botões",
+     ["Ajustar as cores apontadas para contraste mínimo de 4,5:1 (texto) e 3:1 (texto grande e ícones).",
+      "Conferir com o Lighthouse ou webaim.org/resources/contrastchecker."], ""),
+    (("teclado",), "Usar o tipo de campo correto no formulário",
+     ["Campos de e-mail com type=\"email\"; telefone com type=\"tel\" (ou inputmode=\"tel\").",
+      "Incluir autocomplete=\"name\", \"email\" e \"tel\" para o celular sugerir os dados salvos."],
+     '<input type="email" name="email" autocomplete="email">\n<input type="tel" name="telefone" autocomplete="tel">'),
+    (("tel:", "whatsapp", "ligar"), "Facilitar o contato com um toque",
+     ["Transformar telefones em links tel: e incluir botão de WhatsApp fixo no celular.",
+      "Rastrear os cliques no GTM (ver item de tracking do WhatsApp)."],
+     '<a href="tel:+5511999999999">(11) 99999-9999</a>\n<a href="https://wa.me/5511999999999?text=Olá">WhatsApp</a>'),
+    (("autocomplete",), "Ativar autocomplete nos campos",
+     ["Incluir autocomplete=\"name\", \"email\" e \"tel\" nos campos do formulário."], ""),
+    (("rótulo", "label", "etiqueta", "nome acessível", "distinguível", "accessible name"), "Rotular campos e botões",
+     ["Associar <label> a cada campo e dar texto (ou aria-label) a botões e links com ícone."], ""),
+    (("mais de 5 campos",), "Encurtar o formulário no celular",
+     ["Manter no celular só nome, telefone/WhatsApp e e-mail.",
+      "Mover perguntas de qualificação para depois do primeiro contato."], ""),
+    (("pop-up", "intersticial"), "Revisar pop-ups no celular",
+     ["Evitar pop-up que cubra a tela inteira ao abrir a página no celular.",
+      "Preferir banner discreto ou abertura após rolagem/intenção de saída."], ""),
+]
+
+
+def _mobile_items(mobile_issues: list) -> list:
+    items, seen = [], set()
+    sev_status = {"critico": "vermelho", "aviso": "amarelo", "sugestao": "sugestao"}
+    for sev, msg in mobile_issues or []:
+        low = msg.lower()
+        guide = next((g for g in MOBILE_GUIDES if any(k in low for k in g[0])), None)
+        titulo, passos, codigo = (guide[1], guide[2], guide[3]) if guide else (
+            "Corrigir ponto de usabilidade no celular", ["Ajustar o elemento apontado e validar no celular."], "")
+        status = sev_status.get(sev, "amarelo")
+        if titulo in seen:
+            # Mesmo tipo de problema vindo de duas fontes: mantém o mais grave e junta a descrição
+            prev = next(i for i in items if i["titulo"] == titulo)
+            prev["problema"] += " " + msg
+            if STATUS_ORDER.get(status, 9) < STATUS_ORDER.get(prev["status"], 9):
+                prev["status"] = status
+            continue
+        seen.add(titulo)
+        items.append(_item("Mobile", status, titulo, msg, passos,
+                           "Problema não aparece mais no PageSpeed mobile nem no teste em celular real.",
+                           codigo=codigo, rid=f"mob-{titulo}"))
+    return items
+
+
 USABILITY_GUIDES = {
-    "viewport": ("vermelho", "Adicionar meta viewport",
-                 ["Incluir a tag abaixo no <head> de todas as páginas."],
-                 '<meta name="viewport" content="width=device-width, initial-scale=1">'),
     "title": ("amarelo", "Definir tag <title> descritiva",
               ["Incluir <title> único por página com o serviço e a marca (até 60 caracteres)."], ""),
     "https": ("vermelho", "Forçar HTTPS",
@@ -312,11 +400,11 @@ USABILITY_GUIDES = {
     "meta description": ("amarelo", "Escrever meta description",
                          ["Incluir meta description com a proposta de valor (até 155 caracteres)."],
                          '<meta name="description" content="...">'),
-    "h1": ("amarelo", "Ajustar H1 da página",
+    "h1": ("sugestao", "Ajustar H1 da página",
            ["Manter um único H1 por página, com a oferta principal."], ""),
-    "alt": ("amarelo", "Preencher atributo alt das imagens",
+    "alt": ("sugestao", "Preencher atributo alt das imagens",
             ["Descrever o conteúdo de cada imagem informativa; imagens decorativas usam alt=\"\"."], ""),
-    "favicon": ("amarelo", "Declarar favicon",
+    "favicon": ("sugestao", "Declarar favicon",
                 ["Incluir <link rel=\"icon\"> no <head>."], '<link rel="icon" href="/favicon.svg" type="image/svg+xml">'),
 }
 
@@ -349,15 +437,28 @@ def _links_items(broken_links: list) -> list:
 
 def build_dev_recommendations(pagespeed_mobile: dict, pagespeed_desktop: dict, tags: dict,
                               forms_data: dict, usability_issues: list, broken_links: list = None,
-                              page_context: dict = None, is_ecommerce: bool = False) -> list:
+                              page_context: dict = None, is_ecommerce: bool = False,
+                              mobile_issues: list = None) -> list:
     forms = (forms_data or {}).get("forms", [])
     items = []
     items += _tracking_items(tags or {}, forms, page_context or {}, is_ecommerce)
     items += _conversion_items(forms)
     items += _perf_items(pagespeed_mobile, pagespeed_desktop)
     items += _links_items(broken_links or [])
+    items += _mobile_items(mobile_issues)
     items += _usability_items(usability_issues)
 
-    order = {"vermelho": 0, "amarelo": 1, "verde": 2}
-    items.sort(key=lambda i: order.get(i["status"], 3))
+    items.sort(key=lambda i: STATUS_ORDER.get(i["status"], 9))
     return items
+
+
+def visual_items(visual_recs: list) -> list:
+    """Sugestões visuais/CRO marcadas pelo analista para o Dev viram itens 'sugestao' do plano técnico."""
+    out = []
+    for v in visual_recs or []:
+        if not (v.get("titulo") or "").strip():
+            continue
+        it = _item("Visual / CRO", "sugestao", v["titulo"].strip(), (v.get("descricao") or "").strip(),
+                   [], "", responsavel="Marketing / Conteúdo", rid=f"vis-{v['titulo']}"[:80])
+        out.append(it)
+    return out

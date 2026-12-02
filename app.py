@@ -18,8 +18,9 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from analyzer import (get_pagespeed, fetch_html, extract_page_context, check_broken_links,
-                      fetch_gtm_containers_content, detect_tags, detect_forms, detect_usability_issues)
-from ai_analyst import generate_ai_insights
+                      fetch_gtm_containers_content, detect_tags, detect_forms, detect_usability_issues,
+                      detect_mobile_issues)
+from ai_analyst import generate_ai_insights, generate_visual_recommendations, VISUAL_AREAS
 from brand import (GOOGLE_FONTS_URL, INK, PAPER, GREY, LINE, YELLOW, YELLOW_H, SURFACE, ERRO,
                    STATUS_LABELS, STATUS_OPTIONS, logo_data_uri)
 from recommendations import build_dev_recommendations, AREAS, RESPONSAVEIS
@@ -86,6 +87,7 @@ h1 {{ font-weight: 900 !important; }} h2, h3 {{ font-weight: 700 !important; }}
 .m-badge {{ display:inline-block; font-size:11px; font-weight:500; letter-spacing:.14em; text-transform:uppercase; padding:.35em .7em; }}
 .m-badge.vermelho {{ background:{ERRO}; color:#fff; }} .m-badge.amarelo {{ background:{YELLOW}; color:{INK}; }}
 .m-badge.verde {{ border:1px solid #1d6b32; color:#1d6b32; }}
+.m-badge.sugestao {{ background:#e3e1db; color:#4a4740; border:1px solid #c9c5bb; }}
 </style>
 """, unsafe_allow_html=True)
 
@@ -99,7 +101,7 @@ st.markdown(f"""
 """, unsafe_allow_html=True)
 
 ss = st.session_state
-PILARES = [("desempenho", "Performance"), ("tags", "Tracking"), ("conversao", "Conversão")]
+PILARES = [("desempenho", "Performance"), ("tags", "Tracking"), ("conversao", "Conversão"), ("mobile", "Mobile")]
 REC_FIELDS = ["incluir", "area", "status", "responsavel", "titulo", "problema", "como_implementar", "codigo", "criterio_aceite"]
 
 
@@ -152,19 +154,27 @@ def run_audit(url, cliente, analista, is_ecommerce, gerar_dev):
             forms_data = {"forms": []}
             usability_issues = []
 
-        progress.progress(50, text="Aguardando o PageSpeed (pode levar até 2 minutos)...")
+        progress.progress(50, text="Aguardando o PageSpeed (abre o site num celular emulado, pode levar até 2 minutos)...")
         ps_mobile = f_m.result()
         ps_desktop = f_d.result()
 
-    progress.progress(80, text="Gemini formulando os pareceres...")
+    progress.progress(65, text="Verificando a usabilidade na versão mobile...")
+    mobile_issues = detect_mobile_issues(html if html_ok else "", ps_mobile, forms_data.get("forms", []))
+
+    progress.progress(75, text="Gemini formulando os pareceres...")
     ai = generate_ai_insights(
         cliente=cliente, url=url, pagespeed_mobile=ps_mobile, pagespeed_desktop=ps_desktop,
         tags=tags, forms_data=forms_data, usability_issues=usability_issues,
         broken_links=broken_links, page_context=page_context, is_ecommerce=is_ecommerce,
+        api_key=GEMINI_API_KEY or None, mobile_issues=mobile_issues)
+
+    progress.progress(88, text="Olhar geral da página: oportunidades visuais para a conversão...")
+    visual = generate_visual_recommendations(
+        cliente, url, ps_mobile, ps_desktop, page_context, forms_data, mobile_issues,
         api_key=GEMINI_API_KEY or None)
 
     recs = build_dev_recommendations(ps_mobile, ps_desktop, tags, forms_data, usability_issues,
-                                     broken_links, page_context, is_ecommerce)
+                                     broken_links, page_context, is_ecommerce, mobile_issues)
     progress.progress(100, text="Auditoria concluída. Revise antes de fechar.")
 
     ss.audit = {
@@ -173,6 +183,7 @@ def run_audit(url, cliente, analista, is_ecommerce, gerar_dev):
         "pagespeed_mobile": ps_mobile, "pagespeed_desktop": ps_desktop, "tags": tags,
         "forms_data": forms_data, "usability_issues": usability_issues, "broken_links": broken_links,
         "page_context": page_context, "html_ok": html_ok, "ai": ai,
+        "mobile_issues": mobile_issues, "visual": visual,
     }
     # Estado inicial dos campos editáveis (o analista sobrescreve na etapa 2)
     ss.rv_analista = analista
@@ -186,6 +197,12 @@ def run_audit(url, cliente, analista, is_ecommerce, gerar_dev):
     ss.rv_apontamentos = pd.DataFrame({
         "titulo": pd.Series(dtype="str"), "descricao": pd.Series(dtype="str"),
         "status": pd.Series(dtype="str"), "enviar_dev": pd.Series(dtype="bool")})
+    ss.rv_visuais = pd.DataFrame({
+        "titulo": pd.Series([v.get("titulo", "") for v in visual.get("itens", [])], dtype="str"),
+        "descricao": pd.Series([v.get("descricao", "") for v in visual.get("itens", [])], dtype="str"),
+        "area": pd.Series([v.get("area", "") if v.get("area") in VISUAL_AREAS else VISUAL_AREAS[4]
+                           for v in visual.get("itens", [])], dtype="str"),
+        "enviar_dev": pd.Series([False] * len(visual.get("itens", [])), dtype="bool")})
     ss.rec_ids = []
     for r in recs:
         _add_rec(r)
@@ -256,12 +273,16 @@ if not audit["html_ok"]:
     st.warning("Não foi possível baixar o HTML do site (proteção anti-bot ou erro). Tags e formulários precisam de conferência manual.")
 
 ps_m, ps_d = audit["pagespeed_mobile"], audit["pagespeed_desktop"]
-m1, m2, m3, m4, m5 = st.columns(5)
+m1, m2, m3, m4, m5, m6 = st.columns(6)
 m1.metric("Nota mobile", ps_m.get("scores", {}).get("performance") if not ps_m.get("error") else "erro")
 m2.metric("Nota desktop", ps_d.get("scores", {}).get("performance") if not ps_d.get("error") else "erro")
 m3.metric("LCP mobile", ps_m.get("vitals", {}).get("lcp", "-"))
 m4.metric("Tags encontradas", sum(len(audit["tags"].get(k, [])) for k in ["gtm_containers", "ga4_properties", "google_ads_ids", "meta_pixel_ids"]))
-m5.metric("Formulários", len(audit["forms_data"].get("forms", [])))
+_forms = audit["forms_data"].get("forms", [])
+m5.metric("Formulários", len(_forms),
+          delta=f'{sum(1 for f in _forms if f.get("has_thank_you_page") is False)} sem obrigado' if _forms else None,
+          delta_color="inverse")
+m6.metric("Achados mobile", len(audit.get("mobile_issues", [])))
 
 for _ps, _lbl in ((ps_m, "mobile"), (ps_d, "desktop")):
     if _ps.get("error"):
@@ -290,6 +311,34 @@ with tabs[0]:
                      key=f"rv_{key}_nota", height=80,
                      placeholder="Ex.: o formulário do rodapé envia para um e-mail sem integração com o CRM.")
 
+    if audit.get("mobile_issues") or ps_m.get("screenshot"):
+        with st.expander("Ver o que foi encontrado no celular"):
+            mc1, mc2 = st.columns([1, 2])
+            if ps_m.get("screenshot"):
+                mc1.image(ps_m["screenshot"], caption="Primeira tela no celular (Lighthouse)", use_container_width=True)
+            for sev, msg in audit.get("mobile_issues", []):
+                mc2.markdown(f'<span class="m-badge {({"critico": "vermelho", "aviso": "amarelo"}).get(sev, "sugestao")}">'
+                             f'{({"critico": "imediata", "aviso": "médio prazo"}).get(sev, "sugestão")}</span> {html_escape(msg)}',
+                             unsafe_allow_html=True)
+
+    st.markdown('<div class="m-kicker">Oportunidades visuais para a conversão · sugestões</div>', unsafe_allow_html=True)
+    _vis = audit.get("visual") or {}
+    if _vis.get("_erro"):
+        st.caption(f"A IA não fez a análise visual ({str(_vis['_erro'])[:150]}). Abaixo, sugestões básicas pela estrutura da página: "
+                   "olhe o site e complemente.")
+    elif not _vis.get("_com_imagens"):
+        st.caption("Análise feita sem prints (o PageSpeed não devolveu imagens). Confira olhando o site.")
+    st.caption("Olhar geral feito por último, a partir dos prints mobile e desktop. Saem no relatório como sugestão (cinza), "
+               "fora do vermelho/amarelo. Marque 'Enviar ao Dev' para incluir no plano técnico.")
+    visuais_df = st.data_editor(
+        ss.rv_visuais, num_rows="dynamic", use_container_width=True, key="ed_visuais",
+        column_config={
+            "titulo": st.column_config.TextColumn("Sugestão", width="medium", required=True),
+            "descricao": st.column_config.TextColumn("O que mudar", width="large"),
+            "area": st.column_config.SelectboxColumn("Área", options=VISUAL_AREAS, default=VISUAL_AREAS[4]),
+            "enviar_dev": st.column_config.CheckboxColumn("Enviar ao Dev", default=False),
+        })
+
     st.markdown('<div class="m-kicker">Apontamentos adicionais do analista</div>', unsafe_allow_html=True)
     st.caption("Pontos que a ferramenta não mapeou. Cada linha vira um card no relatório do cliente. "
                "Marque 'Enviar ao Dev' para incluir também no plano técnico.")
@@ -316,7 +365,7 @@ if audit["gerar_dev"]:
         for idx in ss.rec_ids:
             status = ss[f"rec_{idx}_status"]
             incl = "" if ss[f"rec_{idx}_incluir"] else " · fora do documento"
-            tag = {"vermelho": "Imediata", "amarelo": "Médio prazo", "verde": "Ok"}.get(status, status)
+            tag = {"vermelho": "Imediata", "amarelo": "Médio prazo", "sugestao": "Sugestão", "verde": "Ok"}.get(status, status)
             with st.expander(f"[{tag}] {ss[f'rec_{idx}_area']} · {ss[f'rec_{idx}_titulo'] or 'Nova recomendação'}{incl}"):
                 c0, c1, c2, c3 = st.columns([1, 1.2, 1.2, 1.2])
                 c0.checkbox("Incluir", key=f"rec_{idx}_incluir")
@@ -336,8 +385,10 @@ if audit["gerar_dev"]:
 
 with tabs[-1]:
     st.caption("Dados brutos da auditoria, para conferência.")
-    st.json({k: audit[k] for k in ["tags", "forms_data", "usability_issues", "broken_links", "page_context"]}, expanded=False)
-    st.json({"pagespeed_mobile": ps_m, "pagespeed_desktop": ps_d}, expanded=False)
+    st.json({k: audit.get(k) for k in ["tags", "forms_data", "mobile_issues", "usability_issues", "broken_links", "page_context"]},
+            expanded=False)
+    _no_img = lambda d: {k: v for k, v in d.items() if k not in ("screenshot", "full_page_screenshot")}
+    st.json({"pagespeed_mobile": _no_img(ps_m), "pagespeed_desktop": _no_img(ps_d)}, expanded=False)
 
 # ---------------------------------------------------------------------------
 # Etapa 3: fechamento
@@ -351,6 +402,14 @@ if st.button("Fechar análise e gerar relatórios", type="primary", use_containe
         if titulo or desc:
             apont.append({"titulo": titulo, "descricao": desc, "status": row.get("status") or "amarelo",
                           "enviar_dev": bool(row.get("enviar_dev")) if not pd.isna(row.get("enviar_dev")) else False})
+    visuais = []
+    for row in visuais_df.to_dict("records"):
+        _t = "" if pd.isna(row.get("titulo")) else str(row.get("titulo") or "").strip()
+        if _t:
+            visuais.append({"titulo": _t,
+                            "descricao": "" if pd.isna(row.get("descricao")) else str(row.get("descricao") or "").strip(),
+                            "area": "" if pd.isna(row.get("area")) else str(row.get("area") or ""),
+                            "enviar_dev": bool(row.get("enviar_dev")) if not pd.isna(row.get("enviar_dev")) else False})
     recs = []
     for idx in ss.rec_ids:
         r = {f: ss[f"rec_{idx}_{f}"] for f in REC_FIELDS}
@@ -363,6 +422,7 @@ if st.button("Fechar análise e gerar relatórios", type="primary", use_containe
         "pilares": {k: {"texto": ss[f"rv_{k}_texto"], "status": ss[f"rv_{k}_status"], "nota": ss[f"rv_{k}_nota"]}
                     for k, _ in PILARES},
         "apontamentos": apont,
+        "visuais": visuais,
         "nota_final": ss.rv_nota_final,
         "resumo_dev": ss.get("rv_resumo_dev", ""),
         "recomendacoes": recs,
