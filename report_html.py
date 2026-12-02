@@ -8,6 +8,7 @@ Os dois recebem:
   audit  = dados coletados (PageSpeed, tags, formulários, etc.)
   review = conteúdo revisado pelo analista (pareceres, status, notas, apontamentos, recomendações)
 """
+import re
 from datetime import datetime
 
 from brand import (REPORT_CSS, GOOGLE_FONTS_URL, STATUS_ORDER, esc, logo_data_uri, normalize_status,
@@ -21,6 +22,40 @@ PILARES = [
     ("mobile", "Mobile"),
 ]
 
+# Categorias que o analista pode remover da análise, e as áreas de recomendação ligadas a cada uma.
+SECOES = {
+    "desempenho": ("Performance", ["Performance"]),
+    "tags": ("Tracking", ["Tracking"]),
+    "conversao": ("Conversão", ["Conversão"]),
+    "mobile": ("Mobile", ["Mobile"]),
+    "usabilidade": ("Usabilidade e links", ["Usabilidade", "Links"]),
+    "visuais": ("Oportunidades visuais", ["Visual / CRO"]),
+    "ecommerce": ("E-commerce", ["E-commerce"]),
+}
+
+
+def filter_recs(recs: list, excluidas) -> list:
+    """Remove recomendações das áreas cujas categorias o analista tirou da análise."""
+    areas = {a for k in (excluidas or []) for a in SECOES.get(k, ("", []))[1]}
+    return [r for r in recs if r.get("area") not in areas]
+
+
+def _number(html: str) -> str:
+    """Numera seções e páginas na ordem em que aparecem (a numeração se ajusta quando uma categoria sai)."""
+    for tag in ("@@SEC@@", "@@PAGE@@"):
+        count = iter(range(1, 1000))
+        html = re.sub(re.escape(tag), lambda _m: f"{next(count):02d}", html)
+    return html
+
+
+def _prints_html(prints) -> str:
+    imgs = [_safe_img(p) for p in (prints or [])]
+    imgs = [i for i in imgs if i]
+    if not imgs:
+        return ""
+    return '<div class="prints mt1">' + "".join(f'<a href="{i}" target="_blank"><img src="{i}" alt="Print do analista"></a>' for i in imgs) + "</div>"
+
+
 SEV_LABEL = {"critico": "Atenção imediata", "aviso": "Médio prazo", "sugestao": "Sugestão"}
 SEV_STATUS = {"critico": "vermelho", "aviso": "amarelo", "sugestao": "sugestao"}
 
@@ -30,6 +65,10 @@ EXTRA_CSS = """
 .shot-desk { border: 1px solid var(--ink); }
 .shot-desk img { display: block; width: 100%; height: auto; }
 .mob-grid { grid-template-columns: 280px 1fr; }
+.prints { display: flex; flex-wrap: wrap; gap: 10px; }
+.prints img { display: block; max-height: 300px; max-width: 100%; width: auto; border: 1px solid var(--ink); }
+.inkbox .prints img { border-color: #3a3a3a; }
+.item .prints img { max-height: 380px; }
 .vis-list { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 24px; }
 .vis-list .box + .box { margin-top: 0; }
 @media (max-width: 820px) { .vis-list, .mob-grid { grid-template-columns: 1fr; } .phone { width: 200px; } }
@@ -75,14 +114,16 @@ def _top(dark: bool, kicker: str) -> str:
 
 
 def _foot(cliente: str, n: int, dark: bool = False) -> str:
-    return f'<div class="slide-foot"><span>Mestre · Análise do site para mídia · {esc(cliente)}</span><span>{n:02d}</span></div>'
+    return f'<div class="slide-foot"><span>Mestre · Análise do site para mídia · {esc(cliente)}</span><span>@@PAGE@@</span></div>'
 
 
-def _nota_analista(texto: str, analista: str) -> str:
-    if not (texto or "").strip():
+def _nota_analista(texto: str, analista: str, prints=None) -> str:
+    pr = _prints_html(prints)
+    if not (texto or "").strip() and not pr:
         return ""
     quem = f" · {esc(analista)}" if analista else ""
-    return f'<div class="inkbox mt2"><div class="lbl">Nota do analista{quem}</div><p>{esc(texto)}</p></div>'
+    txt = f"<p>{esc(texto)}</p>" if (texto or "").strip() else ""
+    return f'<div class="inkbox mt2"><div class="lbl">Nota do analista{quem}</div>{txt}{pr}</div>'
 
 
 def _score_str(v):
@@ -107,6 +148,11 @@ def build_client_report(audit: dict, review: dict) -> str:
 
     slides = []
     n = 0
+    excl = set(review.get("secoes_excluidas") or [])
+
+    def _add(key, html):
+        if key not in excl:
+            slides.append(html)
 
     # 1. CAPA
     n += 1
@@ -125,17 +171,18 @@ def build_client_report(audit: dict, review: dict) -> str:
     # 2. PARECER EXECUTIVO
     n += 1
     cards = ""
-    for key, label in PILARES:
+    pil_on = [(k, lbl) for k, lbl in PILARES if k not in excl]
+    for key, label in pil_on:
         st = normalize_status(pil.get(key, {}).get("status"), "amarelo")
         cards += f'<div class="card"><div class="card-title">{label}</div>{status_badge(st)}</div>'
     resumo = review.get("resumo_executivo") or "Parecer executivo não preenchido."
     slides.append(f"""
 <section class="slide">
-  {_top(False, "01 · Parecer executivo")}
+  {_top(False, "@@SEC@@ · Parecer executivo")}
   <div class="slide-body">
     <h2 class="t-lg">Diagnóstico geral e <span class="bk">prontidão para mídia.</span></h2>
     <div class="box mt2"><p class="t-md" style="margin:0;color:var(--text)">{esc(resumo)}</p></div>
-    <div class="cols c4 mt3">{cards}</div>
+    <div class="cols c{max(len(pil_on), 1)} mt3">{cards}</div>
     <p class="t-small mt2"><b>Legenda.</b> Atenção imediata: impacta veiculação, rastreamento ou custo dos anúncios. Médio prazo: oportunidade de otimização sem bloqueio. Sugestão: melhoria opcional, sem impacto direto nos anúncios. Ok: sem ação necessária.</p>
   </div>
   {_foot(cliente, n)}
@@ -155,9 +202,9 @@ def build_client_report(audit: dict, review: dict) -> str:
     erro_ps = ""
     if ps_m.get("error") or ps_d.get("error"):
         erro_ps = f'<p class="t-small mt1"><b>Aviso:</b> o PageSpeed não respondeu para uma das versões ({esc(ps_m.get("error") or ps_d.get("error"))}). Conferir manualmente em pagespeed.web.dev.</p>'
-    slides.append(f"""
+    _add("desempenho", f"""
 <section class="slide">
-  {_top(False, "02 · Performance e Core Web Vitals")}
+  {_top(False, "@@SEC@@ · Performance e Core Web Vitals")}
   <div class="slide-body">
     <h2 class="t-lg">Velocidade do site e <span class="bk">impacto no custo por clique.</span></h2>
     <div class="cols mt2" style="grid-template-columns: .9fr 1.6fr; align-items:start">
@@ -176,7 +223,7 @@ def build_client_report(audit: dict, review: dict) -> str:
         <div class="kicker mt2" style="margin-bottom:10px">Principais gargalos no mobile</div>
         <div>{opp_html}</div>
         {erro_ps}
-        {_nota_analista(p.get("nota"), analista)}
+        {_nota_analista(p.get("nota"), analista, p.get("prints"))}
       </div>
     </div>
   </div>
@@ -192,9 +239,9 @@ def build_client_report(audit: dict, review: dict) -> str:
         v = tags.get(k, [])
         return esc(", ".join(v)) if v else '<span class="miss">Não encontrado</span>'
     tag_issues = "".join(f'<p class="t-small mt1"><b>Alerta:</b> {esc(i)}</p>' for i in tags.get("issues", []))
-    slides.append(f"""
+    _add("tags", f"""
 <section class="slide">
-  {_top(False, "03 · Mensuração e tracking")}
+  {_top(False, "@@SEC@@ · Mensuração e tracking")}
   <div class="slide-body">
     <h2 class="t-lg">Ecossistema de <span class="bk">rastreamento.</span></h2>
     <div class="cols c2 mt2" style="align-items:start">
@@ -213,7 +260,7 @@ def build_client_report(audit: dict, review: dict) -> str:
           <div class="card-title">Diagnóstico de tracking {status_badge(st)}</div>
           <p class="t-body" style="color:var(--text)">{esc(p.get("texto") or "Consulte a tabela ao lado.")}</p>
         </div>
-        {_nota_analista(p.get("nota"), analista)}
+        {_nota_analista(p.get("nota"), analista, p.get("prints"))}
       </div>
     </div>
   </div>
@@ -243,9 +290,9 @@ def build_client_report(audit: dict, review: dict) -> str:
     if ctx.get("ctas_encontrados"):
         extra.append("CTAs: " + ", ".join(ctx["ctas_encontrados"]))
     extra_html = f'<p class="t-small mt2"><b>Outros pontos de contato:</b> {esc(" · ".join(extra))}</p>' if extra else ""
-    slides.append(f"""
+    _add("conversao", f"""
 <section class="slide">
-  {_top(False, "04 · Conversão e CRO")}
+  {_top(False, "@@SEC@@ · Conversão e CRO")}
   <div class="slide-body">
     <h2 class="t-lg">Captura de leads e <span class="bk">páginas de obrigado.</span></h2>
     <p class="t-small mt1">Qualquer formulário serve (HTML, WordPress, RD Station, HubSpot e outros). O ponto de atenção é o envio levar a uma página de obrigado, que garante a contagem da conversão.</p>
@@ -256,7 +303,7 @@ def build_client_report(audit: dict, review: dict) -> str:
           <div class="card-title">Parecer de conversão e UX {status_badge(st)}</div>
           <p class="t-body" style="color:var(--text)">{esc(p.get("texto") or "Consulte os formulários ao lado.")}</p>
         </div>
-        {_nota_analista(p.get("nota"), analista)}
+        {_nota_analista(p.get("nota"), analista, p.get("prints"))}
       </div>
     </div>
   </div>
@@ -276,9 +323,9 @@ def build_client_report(audit: dict, review: dict) -> str:
                        for sev, msg in sorted(mob, key=lambda x: STATUS_ORDER.get(SEV_STATUS.get(x[0]), 9))[:8])
     mob_table = (f'<table class="mt mt2"><thead><tr><th>Prioridade</th><th>Achado no celular</th></tr></thead><tbody>{mob_rows}</tbody></table>'
                  if mob_rows else '<p class="t-body mt2">Nenhum problema de usabilidade mobile detectado automaticamente.</p>')
-    slides.append(f"""
+    _add("mobile", f"""
 <section class="slide">
-  {_top(False, "05 · Experiência mobile")}
+  {_top(False, "@@SEC@@ · Experiência mobile")}
   <div class="slide-body">
     <h2 class="t-lg">O site <span class="bk">no celular.</span> <span class="muted">Onde está a maior parte do tráfego pago.</span></h2>
     <div class="cols mob-grid mt2" style="align-items:start">
@@ -289,7 +336,7 @@ def build_client_report(audit: dict, review: dict) -> str:
           <p class="t-body" style="color:var(--text)">{esc(p.get("texto") or "Consulte os achados abaixo.")}</p>
         </div>
         {mob_table}
-        {_nota_analista(p.get("nota"), analista)}
+        {_nota_analista(p.get("nota"), analista, p.get("prints"))}
       </div>
     </div>
   </div>
@@ -302,9 +349,9 @@ def build_client_report(audit: dict, review: dict) -> str:
         rows = "".join(
             f'<tr><td>{SEV_LABEL.get(sev, "Médio prazo")}</td><td>{esc(msg)}</td></tr>' for sev, msg in usab)
         rows += "".join(f'<tr><td>Link quebrado ({esc(b.get("status"))})</td><td>{esc(b.get("url"))}</td></tr>' for b in broken)
-        slides.append(f"""
+        _add("usabilidade", f"""
 <section class="slide">
-  {_top(False, "06 · Usabilidade e links")}
+  {_top(False, "@@SEC@@ · Usabilidade e links")}
   <div class="slide-body">
     <h2 class="t-lg">Pontos técnicos <span class="bk">da página de destino.</span></h2>
     <table class="mt mt2"><thead><tr><th style="width:28%">Tipo</th><th>Achado</th></tr></thead><tbody>{rows}</tbody></table>
@@ -313,7 +360,7 @@ def build_client_report(audit: dict, review: dict) -> str:
 </section>""")
 
     # 8. OPORTUNIDADES VISUAIS (análise geral, por último; sem semáforo)
-    vis = [v for v in review.get("visuais", []) if (v.get("titulo") or "").strip()]
+    vis = [] if "visuais" in excl else [v for v in review.get("visuais", []) if (v.get("titulo") or "").strip()]
     if vis:
         n += 1
         vboxes = "".join(
@@ -324,7 +371,7 @@ def build_client_report(audit: dict, review: dict) -> str:
         desk = _safe_img(ps_d.get("screenshot"))
         desk_html = (f'<div class="shot-desk mt2" style="max-width:420px"><img src="{desk}" alt="Primeira tela no desktop"></div>'
                      if desk and len(vis) <= 4 else "")
-        slides.append(f"""
+        _add("visuais", f"""
 <section class="slide">
   {_top(False, "Recomendações · Clareza para converter")}
   <div class="slide-body">
@@ -337,12 +384,13 @@ def build_client_report(audit: dict, review: dict) -> str:
 </section>""")
 
     # 9. APONTAMENTOS DO ANALISTA
-    apont = [a for a in review.get("apontamentos", []) if (a.get("titulo") or a.get("descricao"))]
+    apont = [a for a in review.get("apontamentos", []) if (a.get("titulo") or a.get("descricao") or a.get("prints"))]
     if apont:
         n += 1
         boxes = "".join(
             f'<div class="box box-{normalize_status(a.get("status"))}"><div class="card-title">{esc(a.get("titulo") or "Apontamento")} '
-            f'{status_badge(normalize_status(a.get("status")))}</div><p class="t-body" style="color:var(--text)">{esc(a.get("descricao"))}</p></div>'
+            f'{status_badge(normalize_status(a.get("status")))}</div><p class="t-body" style="color:var(--text)">{esc(a.get("descricao"))}</p>'
+            f'{_prints_html(a.get("prints"))}</div>'
             for a in apont)
         quem = f" por {esc(analista)}" if analista else ""
         slides.append(f"""
@@ -363,7 +411,7 @@ def build_client_report(audit: dict, review: dict) -> str:
                   "add_payment_info na escolha de pagamento", "purchase com transaction_id único e valor",
                   "Pixel da Meta: ViewContent, AddToCart, InitiateCheckout, Purchase", "Feed do Merchant Center sem reprovações"]
         rows = "".join(f'<tr><td>{esc(c)}</td><td style="width:22%">[ ] Ok &nbsp; [ ] Falha</td></tr>' for c in checks)
-        slides.append(f"""
+        _add("ecommerce", f"""
 <section class="slide">
   {_top(False, "E-commerce · Checklist de validação")}
   <div class="slide-body">
@@ -376,7 +424,7 @@ def build_client_report(audit: dict, review: dict) -> str:
 
     # 9. PRÓXIMOS PASSOS
     n += 1
-    recs = [r for r in review.get("recomendacoes", []) if r.get("incluir")]
+    recs = filter_recs([r for r in review.get("recomendacoes", []) if r.get("incluir")], excl)
     urg = [r for r in recs if normalize_status(r.get("status")) == "vermelho"]
     med = [r for r in recs if normalize_status(r.get("status")) == "amarelo"]
     sug = [r for r in recs if normalize_status(r.get("status")) == "sugestao"]
@@ -402,7 +450,7 @@ def build_client_report(audit: dict, review: dict) -> str:
   {_foot(cliente, n, True)}
 </section>""")
 
-    return _head(f"Análise do site para mídia · {cliente}") + "\n".join(slides) + "\n</body>\n</html>"
+    return _number(_head(f"Análise do site para mídia · {cliente}") + "\n".join(slides) + "\n</body>\n</html>")
 
 
 # ---------------------------------------------------------------------------
@@ -445,17 +493,19 @@ def build_dev_report(audit: dict, review: dict) -> str:
     ps_m = audit.get("pagespeed_mobile") or {}
     ps_d = audit.get("pagespeed_desktop") or {}
 
+    excl = set(review.get("secoes_excluidas") or [])
     recs = [r for r in review.get("recomendacoes", []) if r.get("incluir")]
-    # Apontamentos do analista marcados para o Dev viram itens do plano
+    # Apontamentos do analista marcados para o Dev viram itens do plano (com os prints)
     for a in review.get("apontamentos", []):
-        if a.get("enviar_dev") and (a.get("titulo") or a.get("descricao")):
+        if a.get("enviar_dev") and (a.get("titulo") or a.get("descricao") or a.get("prints")):
             recs.append({
                 "area": "Outros", "status": normalize_status(a.get("status")), "titulo": a.get("titulo") or "Apontamento do analista",
                 "problema": a.get("descricao", ""), "como_implementar": "", "codigo": "", "criterio_aceite": "",
-                "responsavel": "Dev", "origem": "analista",
+                "responsavel": "Dev", "origem": "analista", "prints": a.get("prints") or [],
             })
     # Sugestões visuais marcadas para o Dev
     recs += visual_items([v for v in review.get("visuais", []) if v.get("enviar_dev")])
+    recs = filter_recs(recs, excl)
     recs.sort(key=lambda r: STATUS_ORDER.get(normalize_status(r.get("status")), 9))
 
     n_urg = sum(1 for r in recs if normalize_status(r.get("status")) == "vermelho")
@@ -521,7 +571,7 @@ def build_dev_report(audit: dict, review: dict) -> str:
   </div>
   <div style="padding-left:80px">
     <div class="lbl2">Problema</div><p>{esc(r.get("problema"))}</p>
-    {passos_html}{codigo_html}{crit_html}
+    {passos_html}{codigo_html}{crit_html}{(chr(10) + '<div class="lbl2">Prints</div>' + _prints_html(r.get("prints"))) if r.get("prints") else ""}
   </div>
 </article>"""
     detail = f"""
@@ -558,7 +608,7 @@ def build_dev_report(audit: dict, review: dict) -> str:
       <tr><td class="b">CLS</td><td>{esc(vm.get("cls", "-"))}</td><td>{esc(vd.get("cls", "-"))}</td></tr>
     </tbody></table>
   </div>
-  <table class="mt mt2"><thead><tr><th>Form</th><th>Tipo</th><th>Action</th><th>Campos</th><th>Obrigado</th></tr></thead><tbody>{form_rows}</tbody></table>
+  {"" if "conversao" in excl else f'<table class="mt mt2"><thead><tr><th>Form</th><th>Tipo</th><th>Action</th><th>Campos</th><th>Obrigado</th></tr></thead><tbody>{form_rows}</tbody></table>'}
   <p class="t-small mt2">Dúvidas sobre este documento: falar com {esc(analista) if analista else "o analista responsável"} na Mestre.</p>
 </section>"""
 

@@ -7,6 +7,8 @@ Fluxo em três etapas:
      e, se pedido, revisa as recomendações técnicas do documento Dev.
   3. Fechamento: gera o relatório do cliente e, opcionalmente, o plano técnico para o Dev.
 """
+import base64
+import io
 import os
 import re
 from html import escape as html_escape
@@ -24,7 +26,7 @@ from ai_analyst import generate_ai_insights, generate_visual_recommendations, VI
 from brand import (GOOGLE_FONTS_URL, INK, PAPER, GREY, LINE, YELLOW, YELLOW_H, SURFACE, ERRO,
                    STATUS_LABELS, STATUS_OPTIONS, logo_data_uri)
 from recommendations import build_dev_recommendations, AREAS, RESPONSAVEIS
-from report_html import build_client_report, build_dev_report
+from report_html import build_client_report, build_dev_report, SECOES
 
 
 def _secret(name: str) -> str:
@@ -103,6 +105,54 @@ st.markdown(f"""
 ss = st.session_state
 PILARES = [("desempenho", "Performance"), ("tags", "Tracking"), ("conversao", "Conversão"), ("mobile", "Mobile")]
 REC_FIELDS = ["incluir", "area", "status", "responsavel", "titulo", "problema", "como_implementar", "codigo", "criterio_aceite"]
+
+
+def _print_to_data_uri(upload) -> str:
+    """Reduz o print (máx. 1600px, JPEG) para o HTML do relatório não ficar pesado."""
+    try:
+        from PIL import Image
+        img = Image.open(io.BytesIO(upload.getvalue()))
+        if img.mode in ("RGBA", "LA", "P"):
+            img = img.convert("RGBA")
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            bg.paste(img, mask=img.split()[-1])
+            img = bg
+        else:
+            img = img.convert("RGB")
+        img.thumbnail((1600, 1600))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=82, optimize=True)
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return ""
+
+
+def _prints(key) -> list:
+    return [u for u in (_print_to_data_uri(f) for f in (ss.get(key) or [])) if u]
+
+
+def _uploader(label, key, disabled=False):
+    st.file_uploader(label, type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True,
+                     key=key, disabled=disabled,
+                     help="Prints de tela que ilustram o ponto. Aparecem no relatório (e no plano Dev, quando enviado).")
+
+
+def _add_apont():
+    i = (max(ss.ap_ids) + 1) if ss.get("ap_ids") else 0
+    ss.ap_ids = ss.get("ap_ids", []) + [i]
+    ss[f"ap_{i}_titulo"], ss[f"ap_{i}_descricao"] = "", ""
+    ss[f"ap_{i}_status"], ss[f"ap_{i}_enviar_dev"] = "amarelo", False
+
+
+def _secoes_disponiveis(audit) -> list:
+    """Categorias que existem nesta análise (e que o analista pode remover)."""
+    keys = ["desempenho", "tags", "conversao", "mobile"]
+    if audit.get("usability_issues") or audit.get("broken_links"):
+        keys.append("usabilidade")
+    keys.append("visuais")
+    if audit.get("is_ecommerce"):
+        keys.append("ecommerce")
+    return keys
 
 
 def _status_fmt(s):
@@ -194,9 +244,9 @@ def run_audit(url, cliente, analista, is_ecommerce, gerar_dev):
         ss[f"rv_{key}_nota"] = ""
     ss.rv_nota_final = ""
     ss.rv_resumo_dev = ai.get("resumo_tecnico_dev", "")
-    ss.rv_apontamentos = pd.DataFrame({
-        "titulo": pd.Series(dtype="str"), "descricao": pd.Series(dtype="str"),
-        "status": pd.Series(dtype="str"), "enviar_dev": pd.Series(dtype="bool")})
+    ss.ap_ids = []
+    for k in SECOES:
+        ss[f"inc_{k}"] = True
     ss.rv_visuais = pd.DataFrame({
         "titulo": pd.Series([v.get("titulo", "") for v in visual.get("itens", [])], dtype="str"),
         "descricao": pd.Series([v.get("descricao", "") for v in visual.get("itens", [])], dtype="str"),
@@ -297,19 +347,32 @@ tabs = st.tabs(tab_names)
 
 with tabs[0]:
     st.text_input("Analista responsável", key="rv_analista")
+    st.markdown('<div class="m-kicker">Categorias da análise</div>', unsafe_allow_html=True)
+    st.caption("Desmarque o que não faz sentido para este site. A categoria sai do relatório do cliente "
+               "(slide e resumo) e as recomendações dela saem do plano Dev. Dá para marcar de novo a qualquer momento.")
+    _disp = _secoes_disponiveis(audit)
+    _cols = st.columns(len(_disp))
+    for _c, _k in zip(_cols, _disp):
+        _c.checkbox(SECOES[_k][0], key=f"inc_{_k}")
+    excluidas = [k for k in _disp if not ss.get(f"inc_{k}", True)]
+    ss._excluidas = excluidas
+
     st.markdown('<div class="m-kicker">01 · Parecer executivo</div>', unsafe_allow_html=True)
     st.text_area("Resumo executivo (abre o relatório)", key="rv_resumo", height=140)
 
     for i, (key, label) in enumerate(PILARES, 2):
-        st.markdown(f'<div class="m-kicker">{i:02d} · {label}</div>', unsafe_allow_html=True)
+        off = key in excluidas
+        st.markdown(f'<div class="m-kicker">{i:02d} · {label}{" · removida da análise" if off else ""}</div>',
+                    unsafe_allow_html=True)
         c1, c2 = st.columns([3, 1])
         with c1:
-            st.text_area(f"Parecer de {label.lower()}", key=f"rv_{key}_texto", height=130)
+            st.text_area(f"Parecer de {label.lower()}", key=f"rv_{key}_texto", height=130, disabled=off)
         with c2:
-            st.selectbox("Status", STATUS_OPTIONS, key=f"rv_{key}_status", format_func=_status_fmt)
+            st.selectbox("Status", STATUS_OPTIONS, key=f"rv_{key}_status", format_func=_status_fmt, disabled=off)
         st.text_area(f"Nota do analista sobre {label.lower()} (opcional, aparece em destaque no slide)",
-                     key=f"rv_{key}_nota", height=80,
+                     key=f"rv_{key}_nota", height=80, disabled=off,
                      placeholder="Ex.: o formulário do rodapé envia para um e-mail sem integração com o CRM.")
+        _uploader(f"Prints para a nota de {label.lower()} (opcional)", f"rv_{key}_prints", disabled=off)
 
     if audit.get("mobile_issues") or ps_m.get("screenshot"):
         with st.expander("Ver o que foi encontrado no celular"):
@@ -321,7 +384,8 @@ with tabs[0]:
                              f'{({"critico": "imediata", "aviso": "médio prazo"}).get(sev, "sugestão")}</span> {html_escape(msg)}',
                              unsafe_allow_html=True)
 
-    st.markdown('<div class="m-kicker">Oportunidades visuais para a conversão · sugestões</div>', unsafe_allow_html=True)
+    st.markdown('<div class="m-kicker">Oportunidades visuais para a conversão · sugestões'
+                + (" · removida da análise" if "visuais" in excluidas else "") + '</div>', unsafe_allow_html=True)
     _vis = audit.get("visual") or {}
     if _vis.get("_erro"):
         st.caption(f"A IA não fez a análise visual ({str(_vis['_erro'])[:150]}). Abaixo, sugestões básicas pela estrutura da página: "
@@ -340,16 +404,24 @@ with tabs[0]:
         })
 
     st.markdown('<div class="m-kicker">Apontamentos adicionais do analista</div>', unsafe_allow_html=True)
-    st.caption("Pontos que a ferramenta não mapeou. Cada linha vira um card no relatório do cliente. "
+    st.caption("Pontos que a ferramenta não mapeou. Cada apontamento vira um card no relatório do cliente, com os prints anexados. "
                "Marque 'Enviar ao Dev' para incluir também no plano técnico.")
-    apont_df = st.data_editor(
-        ss.rv_apontamentos, num_rows="dynamic", use_container_width=True, key="ed_apontamentos",
-        column_config={
-            "titulo": st.column_config.TextColumn("Título", width="medium", required=True),
-            "descricao": st.column_config.TextColumn("Descrição", width="large"),
-            "status": st.column_config.SelectboxColumn("Status", options=STATUS_OPTIONS, default="amarelo", required=True),
-            "enviar_dev": st.column_config.CheckboxColumn("Enviar ao Dev", default=False),
-        })
+    for _i in list(ss.ap_ids):
+        with st.container(border=True):
+            a1, a2, a3, a4 = st.columns([3, 1.3, 0.9, 0.5])
+            a1.text_input("Título", key=f"ap_{_i}_titulo", placeholder="Ex.: Botão de WhatsApp some no celular")
+            a2.selectbox("Status", STATUS_OPTIONS, key=f"ap_{_i}_status", format_func=_status_fmt)
+            a3.write("")
+            a3.checkbox("Enviar ao Dev", key=f"ap_{_i}_enviar_dev")
+            a4.write("")
+            if a4.button("✕", key=f"ap_{_i}_del", help="Remover este apontamento"):
+                ss.ap_ids = [x for x in ss.ap_ids if x != _i]
+                st.rerun()
+            st.text_area("Descrição", key=f"ap_{_i}_descricao", height=90)
+            _uploader("Prints (opcional)", f"ap_{_i}_prints")
+    if st.button("Adicionar apontamento"):
+        _add_apont()
+        st.rerun()
 
     st.markdown('<div class="m-kicker">Considerações finais</div>', unsafe_allow_html=True)
     st.text_area("Fecha o relatório do cliente (opcional)", key="rv_nota_final", height=100)
@@ -364,7 +436,9 @@ if audit["gerar_dev"]:
                    "Em 'Como implementar', use uma linha por passo.")
         for idx in ss.rec_ids:
             status = ss[f"rec_{idx}_status"]
-            incl = "" if ss[f"rec_{idx}_incluir"] else " · fora do documento"
+            _area_off = any(ss[f"rec_{idx}_area"] in SECOES[k][1] for k in ss.get("_excluidas", []))
+            incl = (" · categoria removida" if _area_off else
+                    ("" if ss[f"rec_{idx}_incluir"] else " · fora do documento"))
             tag = {"vermelho": "Imediata", "amarelo": "Médio prazo", "sugestao": "Sugestão", "verde": "Ok"}.get(status, status)
             with st.expander(f"[{tag}] {ss[f'rec_{idx}_area']} · {ss[f'rec_{idx}_titulo'] or 'Nova recomendação'}{incl}"):
                 c0, c1, c2, c3 = st.columns([1, 1.2, 1.2, 1.2])
@@ -396,12 +470,13 @@ with tabs[-1]:
 st.divider()
 if st.button("Fechar análise e gerar relatórios", type="primary", use_container_width=True):
     apont = []
-    for row in apont_df.to_dict("records"):
-        titulo = str(row.get("titulo") or "").strip() if not pd.isna(row.get("titulo")) else ""
-        desc = str(row.get("descricao") or "").strip() if not pd.isna(row.get("descricao")) else ""
-        if titulo or desc:
-            apont.append({"titulo": titulo, "descricao": desc, "status": row.get("status") or "amarelo",
-                          "enviar_dev": bool(row.get("enviar_dev")) if not pd.isna(row.get("enviar_dev")) else False})
+    for _i in ss.ap_ids:
+        titulo = (ss.get(f"ap_{_i}_titulo") or "").strip()
+        desc = (ss.get(f"ap_{_i}_descricao") or "").strip()
+        prints = _prints(f"ap_{_i}_prints")
+        if titulo or desc or prints:
+            apont.append({"titulo": titulo, "descricao": desc, "status": ss.get(f"ap_{_i}_status") or "amarelo",
+                          "enviar_dev": bool(ss.get(f"ap_{_i}_enviar_dev")), "prints": prints})
     visuais = []
     for row in visuais_df.to_dict("records"):
         _t = "" if pd.isna(row.get("titulo")) else str(row.get("titulo") or "").strip()
@@ -419,8 +494,10 @@ if st.button("Fechar análise e gerar relatórios", type="primary", use_containe
     review = {
         "analista": ss.rv_analista.strip(),
         "resumo_executivo": ss.rv_resumo,
-        "pilares": {k: {"texto": ss[f"rv_{k}_texto"], "status": ss[f"rv_{k}_status"], "nota": ss[f"rv_{k}_nota"]}
+        "pilares": {k: {"texto": ss[f"rv_{k}_texto"], "status": ss[f"rv_{k}_status"], "nota": ss[f"rv_{k}_nota"],
+                        "prints": _prints(f"rv_{k}_prints")}
                     for k, _ in PILARES},
+        "secoes_excluidas": list(ss.get("_excluidas", [])),
         "apontamentos": apont,
         "visuais": visuais,
         "nota_final": ss.rv_nota_final,
