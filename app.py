@@ -108,10 +108,15 @@ REC_FIELDS = ["incluir", "area", "status", "responsavel", "titulo", "problema", 
 
 
 def _print_to_data_uri(upload) -> str:
+    return _bytes_to_data_uri(upload.getvalue())
+
+
+@st.cache_data(show_spinner=False, max_entries=200)
+def _bytes_to_data_uri(raw: bytes) -> str:
     """Reduz o print (máx. 1600px, JPEG) para o HTML do relatório não ficar pesado."""
     try:
         from PIL import Image
-        img = Image.open(io.BytesIO(upload.getvalue()))
+        img = Image.open(io.BytesIO(raw))
         if img.mode in ("RGBA", "LA", "P"):
             img = img.convert("RGBA")
             bg = Image.new("RGB", img.size, (255, 255, 255))
@@ -257,6 +262,7 @@ def run_audit(url, cliente, analista, is_ecommerce, gerar_dev):
     for r in recs:
         _add_rec(r)
     ss.outputs = None
+    ss.fechada = False
 
 
 def _add_rec(r: dict):
@@ -347,22 +353,19 @@ tabs = st.tabs(tab_names)
 
 with tabs[0]:
     st.text_input("Analista responsável", key="rv_analista")
-    st.markdown('<div class="m-kicker">Categorias da análise</div>', unsafe_allow_html=True)
-    st.caption("Desmarque o que não faz sentido para este site. A categoria sai do relatório do cliente "
-               "(slide e resumo) e as recomendações dela saem do plano Dev. Dá para marcar de novo a qualquer momento.")
-    _disp = _secoes_disponiveis(audit)
-    _cols = st.columns(len(_disp))
-    for _c, _k in zip(_cols, _disp):
-        _c.checkbox(SECOES[_k][0], key=f"inc_{_k}")
-    excluidas = [k for k in _disp if not ss.get(f"inc_{k}", True)]
-    ss._excluidas = excluidas
+    st.markdown('<div class="m-note">Cada categoria tem a chave <b>Incluir no relatório</b>. Desligue a que não faz sentido '
+                'para este site: o slide e o card do resumo saem do relatório do cliente e as recomendações dela saem do plano Dev.</div>',
+                unsafe_allow_html=True)
 
     st.markdown('<div class="m-kicker">01 · Parecer executivo</div>', unsafe_allow_html=True)
     st.text_area("Resumo executivo (abre o relatório)", key="rv_resumo", height=140)
 
     for i, (key, label) in enumerate(PILARES, 2):
-        off = key in excluidas
-        st.markdown(f'<div class="m-kicker">{i:02d} · {label}{" · removida da análise" if off else ""}</div>',
+        st.divider()
+        h1, h2 = st.columns([3, 1])
+        h2.toggle("Incluir no relatório", key=f"inc_{key}")
+        off = not ss.get(f"inc_{key}", True)
+        h1.markdown(f'<div class="m-kicker">{i:02d} · {label}{" · fora do relatório" if off else ""}</div>',
                     unsafe_allow_html=True)
         c1, c2 = st.columns([3, 1])
         with c1:
@@ -374,35 +377,7 @@ with tabs[0]:
                      placeholder="Ex.: o formulário do rodapé envia para um e-mail sem integração com o CRM.")
         _uploader(f"Prints para a nota de {label.lower()} (opcional)", f"rv_{key}_prints", disabled=off)
 
-    if audit.get("mobile_issues") or ps_m.get("screenshot"):
-        with st.expander("Ver o que foi encontrado no celular"):
-            mc1, mc2 = st.columns([1, 2])
-            if ps_m.get("screenshot"):
-                mc1.image(ps_m["screenshot"], caption="Primeira tela no celular (Lighthouse)", use_container_width=True)
-            for sev, msg in audit.get("mobile_issues", []):
-                mc2.markdown(f'<span class="m-badge {({"critico": "vermelho", "aviso": "amarelo"}).get(sev, "sugestao")}">'
-                             f'{({"critico": "imediata", "aviso": "médio prazo"}).get(sev, "sugestão")}</span> {html_escape(msg)}',
-                             unsafe_allow_html=True)
-
-    st.markdown('<div class="m-kicker">Oportunidades visuais para a conversão · sugestões'
-                + (" · removida da análise" if "visuais" in excluidas else "") + '</div>', unsafe_allow_html=True)
-    _vis = audit.get("visual") or {}
-    if _vis.get("_erro"):
-        st.caption(f"A IA não fez a análise visual ({str(_vis['_erro'])[:150]}). Abaixo, sugestões básicas pela estrutura da página: "
-                   "olhe o site e complemente.")
-    elif not _vis.get("_com_imagens"):
-        st.caption("Análise feita sem prints (o PageSpeed não devolveu imagens). Confira olhando o site.")
-    st.caption("Olhar geral feito por último, a partir dos prints mobile e desktop. Saem no relatório como sugestão (cinza), "
-               "fora do vermelho/amarelo. Marque 'Enviar ao Dev' para incluir no plano técnico.")
-    visuais_df = st.data_editor(
-        ss.rv_visuais, num_rows="dynamic", use_container_width=True, key="ed_visuais",
-        column_config={
-            "titulo": st.column_config.TextColumn("Sugestão", width="medium", required=True),
-            "descricao": st.column_config.TextColumn("O que mudar", width="large"),
-            "area": st.column_config.SelectboxColumn("Área", options=VISUAL_AREAS, default=VISUAL_AREAS[4]),
-            "enviar_dev": st.column_config.CheckboxColumn("Enviar ao Dev", default=False),
-        })
-
+    st.divider()
     st.markdown('<div class="m-kicker">Apontamentos adicionais do analista</div>', unsafe_allow_html=True)
     st.caption("Pontos que a ferramenta não mapeou. Cada apontamento vira um card no relatório do cliente, com os prints anexados. "
                "Marque 'Enviar ao Dev' para incluir também no plano técnico.")
@@ -423,6 +398,47 @@ with tabs[0]:
         _add_apont()
         st.rerun()
 
+    if audit.get("mobile_issues") or ps_m.get("screenshot"):
+        with st.expander("Ver o que foi encontrado no celular"):
+            mc1, mc2 = st.columns([1, 2])
+            if ps_m.get("screenshot"):
+                mc1.image(ps_m["screenshot"], caption="Primeira tela no celular (Lighthouse)", use_container_width=True)
+            for sev, msg in audit.get("mobile_issues", []):
+                mc2.markdown(f'<span class="m-badge {({"critico": "vermelho", "aviso": "amarelo"}).get(sev, "sugestao")}">'
+                             f'{({"critico": "imediata", "aviso": "médio prazo"}).get(sev, "sugestão")}</span> {html_escape(msg)}',
+                             unsafe_allow_html=True)
+
+    st.divider()
+    h1, h2 = st.columns([3, 1])
+    h2.toggle("Incluir no relatório", key="inc_visuais")
+    h1.markdown('<div class="m-kicker">Oportunidades visuais para a conversão · sugestões'
+                + ("" if ss.get("inc_visuais", True) else " · fora do relatório") + '</div>', unsafe_allow_html=True)
+    _vis = audit.get("visual") or {}
+    if _vis.get("_erro"):
+        st.caption(f"A IA não fez a análise visual ({str(_vis['_erro'])[:150]}). Abaixo, sugestões básicas pela estrutura da página: "
+                   "olhe o site e complemente.")
+    elif not _vis.get("_com_imagens"):
+        st.caption("Análise feita sem prints (o PageSpeed não devolveu imagens). Confira olhando o site.")
+    st.caption("Olhar geral feito por último, a partir dos prints mobile e desktop. Saem no relatório como sugestão (cinza), "
+               "fora do vermelho/amarelo. Marque 'Enviar ao Dev' para incluir no plano técnico.")
+    visuais_df = st.data_editor(
+        ss.rv_visuais, num_rows="dynamic", use_container_width=True, key="ed_visuais",
+        column_config={
+            "titulo": st.column_config.TextColumn("Sugestão", width="medium", required=True),
+            "descricao": st.column_config.TextColumn("O que mudar", width="large"),
+            "area": st.column_config.SelectboxColumn("Área", options=VISUAL_AREAS, default=VISUAL_AREAS[4]),
+            "enviar_dev": st.column_config.CheckboxColumn("Enviar ao Dev", default=False),
+        })
+
+    _outras = [k for k in _secoes_disponiveis(audit) if k in ("usabilidade", "ecommerce")]
+    if _outras:
+        st.divider()
+        st.markdown('<div class="m-kicker">Outras seções do relatório</div>', unsafe_allow_html=True)
+        for _c, _k in zip(st.columns(len(_outras) + 1), _outras):
+            _c.toggle(f"Incluir {SECOES[_k][0].lower()}", key=f"inc_{_k}")
+    ss._excluidas = [k for k in _secoes_disponiveis(audit) if not ss.get(f"inc_{k}", True)]
+
+    st.divider()
     st.markdown('<div class="m-kicker">Considerações finais</div>', unsafe_allow_html=True)
     st.text_area("Fecha o relatório do cliente (opcional)", key="rv_nota_final", height=100)
 
@@ -469,6 +485,10 @@ with tabs[-1]:
 # ---------------------------------------------------------------------------
 st.divider()
 if st.button("Fechar análise e gerar relatórios", type="primary", use_container_width=True):
+    ss.fechada = True
+
+
+def _build_outputs():
     apont = []
     for _i in ss.ap_ids:
         titulo = (ss.get(f"ap_{_i}_titulo") or "").strip()
@@ -504,17 +524,22 @@ if st.button("Fechar análise e gerar relatórios", type="primary", use_containe
         "resumo_dev": ss.get("rv_resumo_dev", ""),
         "recomendacoes": recs,
     }
-    ss.outputs = {
+    return {
         "cliente": build_client_report(audit, review),
         "dev": build_dev_report(audit, review) if audit["gerar_dev"] else None,
     }
-    st.rerun()
+
+
+# Depois de fechada, a análise é refeita a cada edição: o relatório e a prévia acompanham o que o analista muda
+# (desligar uma categoria, trocar um texto, anexar um print) sem precisar clicar de novo.
+if ss.get("fechada"):
+    ss.outputs = _build_outputs()
 
 if ss.get("outputs"):
     out = ss.outputs
     slug = re.sub(r"[^\w\s-]", "", audit["cliente"]).strip().lower()
     slug = re.sub(r"[\s]+", "-", slug) or "cliente"
-    st.success("Relatórios gerados. Se editar algo acima, clique de novo em Fechar análise para atualizar.")
+    st.success("Relatórios gerados. Eles se atualizam sozinhos quando você edita algo acima.")
     d1, d2 = st.columns(2)
     d1.download_button("Baixar relatório do cliente (HTML)", data=out["cliente"],
                        file_name=f"analise-site-midia-{slug}.html", mime="text/html",
