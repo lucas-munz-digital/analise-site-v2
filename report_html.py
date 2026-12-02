@@ -359,7 +359,26 @@ def build_client_report(audit: dict, review: dict) -> str:
   {_foot(cliente, n)}
 </section>""")
 
-    # 8. OPORTUNIDADES VISUAIS (análise geral, por último; sem semáforo)
+    # 8. APONTAMENTOS ADICIONAIS (logo após as categorias, antes das oportunidades visuais)
+    apont = [a for a in review.get("apontamentos", []) if (a.get("titulo") or a.get("descricao") or a.get("prints"))]
+    if apont:
+        n += 1
+        boxes = "".join(
+            f'<div class="box box-{normalize_status(a.get("status"))}"><div class="card-title">{esc(a.get("titulo") or "Apontamento")} '
+            f'{status_badge(normalize_status(a.get("status")))}</div><p class="t-body" style="color:var(--text)">{esc(a.get("descricao"))}</p>'
+            f'{_prints_html(a.get("prints"))}</div>'
+            for a in apont)
+        slides.append(f"""
+<section class="slide">
+  {_top(False, "@@SEC@@ · Apontamentos adicionais")}
+  <div class="slide-body">
+    <h2 class="t-lg">Outros pontos <span class="bk">que merecem atenção.</span></h2>
+    <div class="mt2">{boxes}</div>
+  </div>
+  {_foot(cliente, n)}
+</section>""")
+
+    # 9. OPORTUNIDADES VISUAIS (análise geral, por último; sem semáforo)
     vis = [] if "visuais" in excl else [v for v in review.get("visuais", []) if (v.get("titulo") or "").strip()]
     if vis:
         n += 1
@@ -373,33 +392,12 @@ def build_client_report(audit: dict, review: dict) -> str:
                      if desk and len(vis) <= 4 else "")
         _add("visuais", f"""
 <section class="slide">
-  {_top(False, "Recomendações · Clareza para converter")}
+  {_top(False, "@@SEC@@ · Oportunidades visuais")}
   <div class="slide-body">
     <h2 class="t-lg">Oportunidades visuais <span class="bk">para a conversão ficar óbvia.</span></h2>
     <p class="t-small mt1">Olhar geral sobre a página, feito por último. São sugestões de melhoria, fora da classificação de urgência.</p>
     <div class="vis-list mt2">{vboxes}</div>
     {desk_html}
-  </div>
-  {_foot(cliente, n)}
-</section>""")
-
-    # 9. APONTAMENTOS DO ANALISTA
-    apont = [a for a in review.get("apontamentos", []) if (a.get("titulo") or a.get("descricao") or a.get("prints"))]
-    if apont:
-        n += 1
-        boxes = "".join(
-            f'<div class="box box-{normalize_status(a.get("status"))}"><div class="card-title">{esc(a.get("titulo") or "Apontamento")} '
-            f'{status_badge(normalize_status(a.get("status")))}</div><p class="t-body" style="color:var(--text)">{esc(a.get("descricao"))}</p>'
-            f'{_prints_html(a.get("prints"))}</div>'
-            for a in apont)
-        quem = f" por {esc(analista)}" if analista else ""
-        slides.append(f"""
-<section class="slide">
-  {_top(False, "Análise do especialista · Apontamentos")}
-  <div class="slide-body">
-    <h2 class="t-lg">O que a navegação <span class="bk">mostrou além da ferramenta.</span></h2>
-    <p class="t-small mt1">Pontos levantados na revisão manual{quem}.</p>
-    <div class="mt2">{boxes}</div>
   </div>
   {_foot(cliente, n)}
 </section>""")

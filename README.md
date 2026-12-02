@@ -40,8 +40,9 @@ Outfit, tinta e papel, raio zero, logos oficiais em SVG (pasta `marca/`).
 
 1. **Auditoria.** Preencha URL, cliente, analista responsável, se é e-commerce e se quer o documento Dev.
 2. **Revisão do analista.** Tudo é editável antes de fechar:
-   - **categorias da análise:** desmarque a que não faz sentido para o site (ex.: Conversão, quando não há formulário).
-     Ela sai do relatório do cliente (slide e card do resumo), as recomendações dela saem do plano Dev e a numeração se ajusta;
+   - **Incluir no relatório:** cada categoria tem essa chave. Desligue a que não faz sentido para o site (ex.: Conversão,
+     quando não há formulário): ela sai do relatório do cliente (slide e card do resumo), as recomendações dela saem do
+     plano Dev e a numeração se ajusta;
    - pareceres da IA (resumo executivo, performance, tracking, conversão, mobile) e o status de cada pilar;
    - prints de tela na nota de cada pilar e em cada apontamento (PNG, JPG ou WebP; reduzidos para até 1600px);
    - oportunidades visuais (sugestões), com a opção de enviar ao Dev;
@@ -49,7 +50,8 @@ Outfit, tinta e papel, raio zero, logos oficiais em SVG (pasta `marca/`).
    - apontamentos adicionais, para o que a ferramenta não mapeou (cada um vira um card com os prints; marque "Enviar ao Dev" para entrar no plano técnico);
    - considerações finais;
    - na aba **Visão Dev**: resumo técnico e cada recomendação (incluir ou não, prioridade, responsável, passos, código, critério de aceite) e recomendações manuais.
-3. **Fechar análise.** Gera os HTMLs, mostra a prévia e libera o download.
+3. **Fechar análise.** Gera os HTMLs, mostra a prévia e libera o download. Depois disso, qualquer edição na revisão
+   atualiza o relatório e a prévia na hora.
 
 ## Chaves de API (obrigatório configurar)
 
